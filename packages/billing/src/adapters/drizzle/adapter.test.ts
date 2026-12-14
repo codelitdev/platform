@@ -64,6 +64,7 @@ describe("drizzle adapter", () => {
       "0004_bright_firelord.sql",
       "0005_nebulous_arclight.sql",
       "0006_acoustic_iron_lad.sql",
+      "0007_majestic_ronan.sql",
     ]) {
       const sql = readFileSync(path.join(migrationDir, migration), "utf8");
       for (const statement of sql.split("--> statement-breakpoint")) {
@@ -146,6 +147,7 @@ describe("drizzle adapter", () => {
       catalogRevision: 1,
       returnUrl: "https://app.test/billing",
       applicationFields: { consumerReference: "school:primary" },
+      trialDays: 14,
     });
     expect(checkout.attempt.status).toBe("open");
     await expect(store.findCheckoutById(yearly.attempt.id)).resolves.toMatchObject({
@@ -153,6 +155,10 @@ describe("drizzle adapter", () => {
     });
     await expect(store.findCheckoutById(checkout.attempt.id)).resolves.toMatchObject({
       applicationFields: { consumerReference: "school:primary" },
+      trialDays: 14,
+    });
+    await expect(store.findCheckoutById(yearly.attempt.id)).resolves.toMatchObject({
+      trialDays: 0,
     });
     const paid = await fake.simulatePayment(
       checkout.attempt.providerCheckoutSessionId!,
@@ -199,6 +205,7 @@ describe("drizzle adapter", () => {
       "0004_bright_firelord.sql",
       "0005_nebulous_arclight.sql",
       "0006_acoustic_iron_lad.sql",
+      "0007_majestic_ronan.sql",
     ]) {
       const sql = readFileSync(path.join(migrationDir, migration), "utf8");
       for (const statement of sql.split("--> statement-breakpoint")) {

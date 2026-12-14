@@ -167,6 +167,7 @@ export function createDrizzleBillingStore(
       priceEntryId: String(row.billingPriceEntryId ?? row.priceEntryId),
       quotedAmountMinor: Number(row.quotedAmountMinor),
       quotedCurrency: String(row.quotedCurrency),
+      trialDays: Number(row.trialDays ?? 0),
       providerCustomerRowId: (row.billingCustomerId as string | null) ?? null,
       providerCheckoutSessionId:
         (row.providerCheckoutSessionId as string | null) ?? null,
@@ -640,6 +641,7 @@ export function createDrizzleBillingStore(
           billingPriceEntryId: attempt.priceEntryId,
           quotedAmountMinor: attempt.quotedAmountMinor,
           quotedCurrency: attempt.quotedCurrency,
+          trialDays: attempt.trialDays,
           billingCustomerId: attempt.providerCustomerRowId,
           providerCheckoutSessionId: attempt.providerCheckoutSessionId,
           checkoutUrlEncrypted: attempt.checkoutUrlEncrypted,

@@ -806,7 +806,12 @@ export function createBilling(options: CreateBillingOptions) {
       await releaseLapsedEntitlement(existingSub.id, "checkout");
     }
     const adapter = provider(options.checkoutProvider);
-    let checkoutIdempotencyKey = `checkout:${input.entity.id}:${input.offerKey}:${catalog.revision.revision}`;
+    const trialDays = input.trialDays ?? 0;
+    if (!Number.isSafeInteger(trialDays) || trialDays < 0) {
+      throw new BillingWorkflowError("invalid_trial_days");
+    }
+    // A trial is part of the request: a checkout with another trial is another attempt.
+    let checkoutIdempotencyKey = `checkout:${input.entity.id}:${input.offerKey}:${catalog.revision.revision}${trialDays > 0 ? `:trial${trialDays}` : ""}`;
     const resumable = await store.findResumableCheckout(input.entity.id);
     if (resumable?.providerCheckoutSessionId && resumable.payerId === input.payer.id) {
       try {
@@ -840,7 +845,8 @@ export function createBilling(options: CreateBillingOptions) {
     const sameRequest = (attempt: CheckoutAttempt) =>
       attempt.payerId === input.payer.id &&
       attempt.offerKey === input.offerKey &&
-      attempt.catalogRevision === catalog.revision.revision;
+      attempt.catalogRevision === catalog.revision.revision &&
+      attempt.trialDays === trialDays;
     if (liveCheckout && liveCheckout.expiresAt.getTime() <= clock.now().getTime()) {
       liveCheckout.status = "expired";
       liveCheckout.completedAt = clock.now();
@@ -883,12 +889,7 @@ export function createBilling(options: CreateBillingOptions) {
       ) {
         // A replaced checkout keeps its key, so the new attempt needs another.
         checkoutIdempotencyKey = `${checkoutIdempotencyKey}:${newId()}`;
-      } else if (
-        existing &&
-        existing.payerId === input.payer.id &&
-        existing.offerKey === input.offerKey &&
-        existing.catalogRevision === catalog.revision.revision
-      ) {
+      } else if (existing && sameRequest(existing)) {
         if (
           existing.status === "open" &&
           existing.checkoutUrlEncrypted &&
@@ -973,7 +974,7 @@ export function createBilling(options: CreateBillingOptions) {
             returnUrl: liveCheckout.returnUrl,
             attemptId: liveCheckout.attemptId,
             catalogKey: liveCheckout.offerKey,
-            trialDays: input.trialDays ?? 0,
+            trialDays: liveCheckout.trialDays,
             idempotencyKey: liveCheckout.idempotencyKey,
             expiresAt: liveCheckout.expiresAt,
           }),
@@ -1022,6 +1023,7 @@ export function createBilling(options: CreateBillingOptions) {
             priceEntryId: item.price.id,
             quotedAmountMinor: item.price.amountMinor,
             quotedCurrency: item.price.currency,
+            trialDays,
             providerCustomerRowId: null,
             providerCheckoutSessionId: null,
             checkoutUrlEncrypted: null,
@@ -1089,7 +1091,7 @@ export function createBilling(options: CreateBillingOptions) {
           returnUrl: input.returnUrl,
           attemptId: attempt.attemptId,
           catalogKey: item.offerKey,
-          trialDays: input.trialDays ?? 0,
+          trialDays: attempt.trialDays,
           idempotencyKey: providerCheckoutKey,
           expiresAt: attempt.expiresAt,
         }),
@@ -2269,7 +2271,7 @@ export function createBilling(options: CreateBillingOptions) {
           returnUrl: attempt.returnUrl,
           attemptId: attempt.attemptId,
           catalogKey: attempt.offerKey,
-          trialDays: 0,
+          trialDays: attempt.trialDays,
           idempotencyKey: attempt.idempotencyKey,
           expiresAt: attempt.expiresAt,
         }),

@@ -217,6 +217,7 @@ export const ${CANONICAL_EXPORTS.checkoutAttempts} = pgTable(
             .references(() => ${CANONICAL_EXPORTS.priceEntries}.id, { onDelete: "restrict" }),
         quotedAmountMinor: integer("quoted_amount_minor").notNull(),
         quotedCurrency: text("quoted_currency").notNull(),
+        trialDays: integer("trial_days").notNull().default(0),
         billingCustomerId: uuid("billing_customer_id").references(
             () => ${CANONICAL_EXPORTS.providerCustomers}.id,
             { onDelete: "restrict" },
@@ -247,6 +248,10 @@ export const ${CANONICAL_EXPORTS.checkoutAttempts} = pgTable(
         amountCheck: check(
             "billing_checkout_attempts_amount_check",
             sql\`\${table.quotedAmountMinor} > 0\`,
+        ),
+        trialDaysCheck: check(
+            "billing_checkout_attempts_trial_days_check",
+            sql\`\${table.trialDays} >= 0\`,
         ),
         planCheck: check(
             "billing_checkout_attempts_plan_check",

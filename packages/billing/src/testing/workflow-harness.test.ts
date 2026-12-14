@@ -356,6 +356,67 @@ describe("workflow harness", () => {
     });
   });
 
+  it("keeps the checkout's trial when a reconciliation job creates the provider checkout", async () => {
+    const { billing, fake, store, authorization, now } = createWorkflowHarness();
+    const workspace = entity("ws_trial");
+    const actor = payer();
+    const token = grant("checkout", workspace.id, actor.id, now);
+    authorization.issue(token);
+    // The provider times out creating the customer, so the worker finishes the checkout.
+    fake.controls.timeoutAfter = { createCustomer: true };
+    await expect(
+      billing.startCheckout({
+        grant: token,
+        entity: workspace,
+        payer: actor,
+        offerKey: "pro_month",
+        catalogRevision: 1,
+        returnUrl: "https://app.test/billing",
+        trialDays: 14,
+      }),
+    ).rejects.toThrow();
+    expect(store.checkouts[0]?.trialDays).toBe(14);
+    expect(fake.createCheckoutCalls).toHaveLength(0);
+
+    await billing.runReconciliationBatch({ workerId: "recon-1", discover: false });
+    expect(fake.createCheckoutCalls).toHaveLength(1);
+    expect(fake.createCheckoutCalls[0]?.trialDays).toBe(14);
+    const paid = await fake.simulatePayment(
+      store.checkouts[0]!.providerCheckoutSessionId!,
+    );
+    expect(paid.status).toBe("trialing");
+  });
+
+  it("treats a checkout with another trial as another request", async () => {
+    const { billing, fake, authorization, now } = createWorkflowHarness();
+    const workspace = entity("ws_trial_change");
+    const actor = payer();
+    let grants = 0;
+    const start = async (trialDays?: number) => {
+      const token = {
+        ...grant("checkout", workspace.id, actor.id, now),
+        grantId: `grant_trial_change_${++grants}`,
+      };
+      authorization.issue(token);
+      return billing.startCheckout({
+        grant: token,
+        entity: workspace,
+        payer: actor,
+        offerKey: "pro_month",
+        catalogRevision: 1,
+        returnUrl: "https://app.test/billing",
+        trialDays,
+      });
+    };
+    const withTrial = await start(14);
+    expect(withTrial.attempt.trialDays).toBe(14);
+    const withoutTrial = await start();
+    expect(withoutTrial.attempt.id).not.toBe(withTrial.attempt.id);
+    expect(withoutTrial.attempt.trialDays).toBe(0);
+    expect(fake.createCheckoutCalls.map((call) => call.trialDays)).toEqual([14, 0]);
+    await expect(start(-1)).rejects.toMatchObject({ code: "invalid_trial_days" });
+  });
+
   it("checkout prepare/call/finalize does not hold a transaction across the provider", async () => {
     const { billing, fake, store, authorization, now } = createWorkflowHarness();
     const workspace = entity("ws_1");

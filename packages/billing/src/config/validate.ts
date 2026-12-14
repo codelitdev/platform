@@ -80,6 +80,7 @@ const RESERVED_CANONICAL_FIELDS = new Set([
   "requestedInterval",
   "quotedAmountMinor",
   "quotedCurrency",
+  "trialDays",
   "billingCustomerId",
   "providerCheckoutSessionId",
   "checkoutUrlEncrypted",
