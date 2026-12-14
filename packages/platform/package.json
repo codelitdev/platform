@@ -29,6 +29,11 @@
       "types": "./dist/billing/drizzle.d.ts",
       "import": "./dist/billing/drizzle.js",
       "default": "./dist/billing/drizzle.js"
+    },
+    "./email-domains": {
+      "types": "./dist/email-domains/index.d.ts",
+      "import": "./dist/email-domains/index.js",
+      "default": "./dist/email-domains/index.js"
     }
   },
   "files": [
@@ -41,7 +46,8 @@
     "test:packed": "bun scripts/packed-consumer.mjs",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "lint": "biome lint .",
-    "prepublishOnly": "bun run build"
+    "prepublishOnly": "bun run build",
+    "disposable-domains:update": "bun scripts/update-disposable-domains.ts"
   },
   "publishConfig": {
     "access": "public",

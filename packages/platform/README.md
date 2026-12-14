@@ -47,6 +47,34 @@ await domains.verifyRouting(hostname, {
 | `createDnsResolver({ servers?, timeoutMs? })` | `node:dns` resolver; `servers` pins trusted recursive resolvers, every lookup times out (default 5000 ms). Inject any `DnsResolver` in tests. |
 | `createDomainVerification({ label, resolver? })` | `ownershipRecord`, `verifyOwnership` (TXT at `<label>.<host>`, chunks joined, exact match), `verifyRouting` (CNAME chain with loop protection; an apex may use CNAME flattening, or A records that must equal `aRecords` when given). DNS errors and timeouts are `false`. |
 
+## Email domains
+
+`@codelitdev/platform/email-domains` classifies email addresses for sign-up
+and list-quality checks (ADR 0023). It only classifies; the product decides
+whether to block, flag or quietly drop.
+
+```ts
+import { isDisposableEmail } from "@codelitdev/platform/email-domains";
+
+if (isDisposableEmail(email)) {
+  // refuse: "Disposable email addresses can't be used. Use your work or personal email."
+}
+```
+
+| Export | Use |
+| --- | --- |
+| `isDisposableEmail(email)` | True when the address is on a disposable/temporary mail domain or a subdomain of one. |
+| `isDisposableDomain(domain)` | The same check for a bare domain. |
+| `isFreeEmailDomain(domain)` | Free mailbox providers (Gmail, Outlook, Yahoo, Proton, ...). Usually flagged, not blocked. |
+| `isRoleAddress(email)` | Shared mailboxes such as `info@` or `support@`. |
+| `emailDomain(email)` | The lowercased part after the last `@`, or `""`. |
+
+The disposable list is the [disposable-email-domains](https://github.com/disposable-email-domains/disposable-email-domains)
+blocklist (CC0), vendored in `src/email-domains/disposable-domains.generated.ts`.
+`.github/workflows/update-disposable-domains.yml` refreshes it weekly and opens
+a PR with a patch Changeset; run `bun --filter @codelitdev/platform disposable-domains:update`
+to refresh it by hand.
+
 ## Billing adapters
 
 `@codelitdev/platform/billing` holds the adapters a product needs around
