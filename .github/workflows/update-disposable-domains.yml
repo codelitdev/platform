@@ -31,7 +31,9 @@ jobs:
       - name: Refresh the list
         id: refresh
         run: |
-          echo "summary=$(bun packages/platform/scripts/update-disposable-domains.ts)" >> "$GITHUB_OUTPUT"
+          # Assign first so a failed download or check fails the step.
+          summary="$(bun packages/platform/scripts/update-disposable-domains.ts)"
+          echo "summary=$summary" >> "$GITHUB_OUTPUT"
       - name: Open or update the PR
         env:
           SUMMARY: ${{ steps.refresh.outputs.summary }}
