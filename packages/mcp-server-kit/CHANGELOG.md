@@ -1,5 +1,11 @@
 # @codelitdev/mcp-server-kit
 
+## 0.20.0
+
+### Patch Changes
+
+- @codelitdev/platform@0.20.0
+
 ## 0.19.0
 
 ### Patch Changes
