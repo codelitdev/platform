@@ -1,5 +1,19 @@
 # @codelitdev/platform
 
+## 0.19.0
+
+### Minor Changes
+
+- 03c8d0d: Add `@codelitdev/platform/email-domains`: `isDisposableEmail`, `isDisposableDomain`, `isFreeEmailDomain`, `isRoleAddress` and `emailDomain`, backed by the disposable-email-domains blocklist (CC0), vendored and refreshed weekly. Moved from SendLit so every product shares one list.
+  
+  ### Product changes
+  
+  - SendLit: import these helpers from `@codelitdev/platform/email-domains`, then delete `apps/api/src/abuse/disposable-domains.txt`, `apps/api/scripts/update-disposable-domains.ts` and `.github/workflows/update-disposable-domains.yml`.
+
+### Patch Changes
+
+- @codelitdev/billing@0.19.0
+
 ## 0.18.0
 
 ### Patch Changes
