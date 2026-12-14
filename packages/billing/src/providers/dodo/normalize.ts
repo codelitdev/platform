@@ -32,6 +32,23 @@ export function mapDodoStatus(
   return "pending";
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * When the subscription's free trial ends. Dodo's subscription object has no
+ * trial end and stays `active` during a trial: it sends `trial_period_days`
+ * and `created_at`, so the end is `created_at` plus those days. An explicit
+ * `trial_end` or `trial_ends_at` wins when present.
+ */
+export function dodoTrialEnd(data: Record<string, unknown>): Date | null {
+  const explicit = dateOrNull(data?.trial_end ?? data?.trial_ends_at);
+  if (explicit) return explicit;
+  const days = Number(data?.trial_period_days ?? 0);
+  const createdAt = dateOrNull(data?.created_at);
+  if (!createdAt || !Number.isFinite(days) || days <= 0) return null;
+  return new Date(createdAt.getTime() + days * DAY_MS);
+}
+
 export function normalizeDodoSubscription(
   data: Record<string, unknown>,
   eventType: string,
@@ -39,7 +56,7 @@ export function normalizeDodoSubscription(
   providerOccurredAt: Date | null,
 ): SubscriptionSnapshot {
   const status = mapDodoStatus(String(data?.status ?? "pending"), eventType);
-  const trialEndsAt = dateOrNull(data?.trial_end ?? data?.trial_ends_at);
+  const trialEndsAt = dodoTrialEnd(data);
   const canonicalStatus: CanonicalSubscriptionStatus =
     status === "active" && trialEndsAt && trialEndsAt > observedAt
       ? "trialing"

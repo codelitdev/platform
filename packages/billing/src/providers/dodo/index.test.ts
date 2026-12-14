@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { frozenClock } from "../../core/clock.js";
 import {
+  dodoTrialEnd,
   mapDodoHttpError,
   mapDodoStatus,
   normalizeDodoSubscription,
@@ -17,6 +18,49 @@ describe("dodo status mapping", () => {
     expect(mapDodoStatus("expired", "subscription.updated")).toBe("expired");
     expect(mapDodoStatus("pending", "subscription.updated")).toBe("pending");
     expect(mapDodoStatus("weird", "subscription.on_hold")).toBe("past_due");
+  });
+
+  it("reads a trial from trial_period_days and created_at, as Dodo sends it", () => {
+    // Shape of a Dodo test-mode subscription started with trial_period_days: 14.
+    const data = {
+      status: "active",
+      created_at: "2026-05-25T00:00:00.000Z",
+      trial_period_days: 14,
+      previous_billing_date: "2026-05-25T00:00:00.000Z",
+      next_billing_date: "2026-06-08T00:00:00.000Z",
+      customer: { customer_id: "cus_1" },
+      subscription_id: "sub_1",
+      product_id: "pdt_1",
+    };
+    const during = normalizeDodoSubscription(
+      data,
+      "subscription.active",
+      clock.now(),
+      null,
+    );
+    expect(during.status).toBe("trialing");
+    expect(during.trialEndsAt?.toISOString()).toBe("2026-06-08T00:00:00.000Z");
+    // After the trial, the same subscription is a paid one.
+    const after = normalizeDodoSubscription(
+      {
+        ...data,
+        previous_billing_date: "2026-06-08T00:00:00.000Z",
+        next_billing_date: "2026-07-08T00:00:00.000Z",
+      },
+      "subscription.renewed",
+      new Date("2026-06-09T00:00:00.000Z"),
+      null,
+    );
+    expect(after.status).toBe("active");
+    // No trial days, no trial.
+    expect(dodoTrialEnd({ ...data, trial_period_days: 0 })).toBeNull();
+    expect(
+      dodoTrialEnd({
+        trial_end: "2026-07-01T00:00:00.000Z",
+        trial_period_days: 14,
+        created_at: data.created_at,
+      })?.toISOString(),
+    ).toBe("2026-07-01T00:00:00.000Z");
   });
 
   it("promotes active+open trial to trialing", () => {
