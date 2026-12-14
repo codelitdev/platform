@@ -313,7 +313,7 @@ const { checkoutUrl } = await billing.startCheckout({
 });
 ```
 
-An entity has one open checkout at a time, and it expires after an hour. Starting checkout again for the same offer returns the same checkout. If the same payer picks another offer, such as yearly after monthly, that checkout replaces the open one. The old checkout becomes `abandoned`, and providers that support it close its page when it expires. If it is paid anyway, it becomes `conflicted`: it grants access when nothing else does, and otherwise the second subscription is quarantined for an operator. While another payer's checkout is open, `startCheckout` fails with `checkout_pending`.
+An entity has one open checkout at a time, and it expires after an hour. Starting checkout again for the same offer and `trialDays` returns the same checkout; another `trialDays` is a new request. The checkout attempt keeps its `trialDays`, so a checkout the reconciliation worker creates or re-creates after a provider error has the same trial. If the same payer picks another offer, such as yearly after monthly, that checkout replaces the open one. The old checkout becomes `abandoned`, and providers that support it close its page when it expires. If it is paid anyway, it becomes `conflicted`: it grants access when nothing else does, and otherwise the second subscription is quarantined for an operator. While another payer's checkout is open, `startCheckout` fails with `checkout_pending`.
 
 Other grant actions: `startPortal`, `cancel`, and plan change:
 

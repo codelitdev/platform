@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS billing_checkout_attempts (
   billing_price_entry_id uuid NOT NULL REFERENCES billing_price_entries(id) ON DELETE RESTRICT,
   quoted_amount_minor integer NOT NULL,
   quoted_currency text NOT NULL,
+  trial_days integer NOT NULL DEFAULT 0,
   billing_customer_id uuid REFERENCES billing_provider_customers(id) ON DELETE RESTRICT,
   provider_checkout_session_id text,
   checkout_url_encrypted text,
@@ -100,7 +101,8 @@ CREATE TABLE IF NOT EXISTS billing_checkout_attempts (
   updated_at timestamptz NOT NULL DEFAULT now(),
   consumer_reference text,
   CONSTRAINT billing_checkout_attempts_status_check CHECK (status IN ('creating', 'open', 'completed', 'expired', 'abandoned', 'conflicted')),
-  CONSTRAINT billing_checkout_attempts_amount_check CHECK (quoted_amount_minor > 0)
+  CONSTRAINT billing_checkout_attempts_amount_check CHECK (quoted_amount_minor > 0),
+  CONSTRAINT billing_checkout_attempts_trial_days_check CHECK (trial_days >= 0)
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS billing_checkout_attempts_idempotency_uidx

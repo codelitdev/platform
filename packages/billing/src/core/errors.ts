@@ -10,6 +10,7 @@ export type WorkflowErrorCode =
   | "plan_change_not_supported"
   | "same_offer"
   | "invalid_return_url"
+  | "invalid_trial_days"
   | "payer_mismatch"
   | "operation_conflicted"
   | "operation_quarantined"
