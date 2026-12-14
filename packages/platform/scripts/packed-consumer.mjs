@@ -68,6 +68,11 @@ import {
   mapTransportAuthentication,
   toPublicHttpError,
 } from "@codelitdev/platform";
+import { isDisposableEmail } from "@codelitdev/platform/email-domains";
+
+if (!isDisposableEmail("someone@mailinator.com") || isDisposableEmail("a@gmail.com")) {
+  throw new Error("email-domains export failed");
+}
 
 if (!PLATFORM_ERROR_CODES.includes("credential_ambiguous")) {
   throw new Error("missing credential_ambiguous");

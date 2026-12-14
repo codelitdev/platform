@@ -11,7 +11,12 @@ const packages = [
   {
     directory: "packages/platform",
     prepare: "build",
-    required: ["package/package.json", "package/dist/index.js"],
+    required: [
+      "package/package.json",
+      "package/dist/index.js",
+      "package/dist/email-domains/index.js",
+      "package/dist/email-domains/disposable-domains.generated.js",
+    ],
     forbidden: ["package/src/", "package/test/"],
   },
   {
