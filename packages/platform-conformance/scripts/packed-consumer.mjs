@@ -39,7 +39,7 @@ writeFileSync(
     name: "consumer",
     type: "module",
     private: true,
-    packageManager: "bun@1.4.4",
+    packageManager: "bun@1.5.0",
     overrides: {
       "@codelitdev/platform": platformTarball,
     },

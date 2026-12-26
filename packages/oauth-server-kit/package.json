@@ -61,10 +61,10 @@
     }
   },
   "scripts": {
-    "clean": "rimraf dist/",
+    "clean": "rm -rf dist",
     "build": "tsup",
     "dev": "tsup --watch",
-    "check-types": "tsc -p tsconfig.test.json --noEmit",
+    "check-types": "bun check -p tsconfig.test.json",
     "test": "bun test --timeout 60000 src",
     "test:watch": "bun test --watch --timeout 60000 src",
     "test:coverage": "bun test --coverage --timeout 60000 src",
@@ -94,7 +94,6 @@
     "better-auth": "1.7.22",
     "better-call": "1.4.5",
     "express": "^4.21.2",
-    "rimraf": "^5.0.0",
     "tsup": "^8.3.0",
     "typescript": "^5.9.3"
   }

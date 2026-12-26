@@ -6,13 +6,13 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "bun check -p tsconfig.json",
     "start": "next start"
   },
   "dependencies": {
     "@codelitdev/design-system": "workspace:*",
     "@codelitdev/observability": "workspace:*",
-    "next": "16.4.3",
+    "next": "16.4.5",
     "posthog-js": "^1.427.2",
     "react": "19.2.8",
     "react-dom": "19.2.8"

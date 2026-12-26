@@ -9,8 +9,7 @@
     "target": "es2017",
     "types": ["node"],
     "skipLibCheck": true,
-    "baseUrl": ".",
-    "paths": { "@/*": ["src/*"] },
+    "paths": { "@/*": ["./src/*"] },
     "allowSyntheticDefaultImports": true
   },
   "include": ["src/**/*"]
