@@ -10,8 +10,8 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json --noEmit",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "build": "bun check -p tsconfig.json",
+    "typecheck": "bun check -p tsconfig.json"
   },
   "dependencies": {
     "@ts-rest/core": "^3.52.1",

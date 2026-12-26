@@ -29,7 +29,7 @@
     "build": "tsc -p tsconfig.json",
     "test": "bun test --timeout 60000 src",
     "test:packed": "bun scripts/packed-consumer.mjs",
-    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "typecheck": "bun check -p tsconfig.test.json",
     "lint": "biome lint ."
   },
   "publishConfig": {
