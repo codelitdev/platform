@@ -1,5 +1,20 @@
 # @codelitdev/oauth-server-kit
 
+## 0.23.0
+
+### Minor Changes
+
+- b50bc5c: Show a terms and privacy notice on the hosted sign-in pages.
+  
+  `createOAuthPagesRouter` accepts optional `termsUrl` and `privacyUrl`. `/login` and `/oauth/login` then show "By continuing, you agree to our Terms of Service and acknowledge our Privacy Policy.", linking only to the ones set. Without either, the pages are unchanged.
+- 7caf4ad: The hosted pages now handle a social sign-in that fails or is cancelled. On `/oauth/login` the person used to land on Better Auth's bare error page and lose the app's authorization request. They now return to the login page, which says what happened and resumes the same request on another attempt. `/login` already returned to itself but showed no message; now it does.
+  
+  `createOAuthPagesRouter` takes an optional `signInErrorMessage(code)` to word an error code for your product.
+  
+  **Product changes for this release**
+  
+  - None required. Remove any hook of your own that sets `errorCallbackURL` for sign-ins from the hosted page: it would override the page's.
+
 ## 0.22.0
 
 No changes in this release.

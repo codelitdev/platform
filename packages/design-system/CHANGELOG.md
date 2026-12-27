@@ -1,5 +1,13 @@
 # @codelitdev/design-system
 
+## 0.23.0
+
+### Minor Changes
+
+- b50bc5c: Stop iOS from zooming into text fields.
+  
+  `styles.css` now sets text fields, selects, textareas and `contenteditable="true"` elements to 16px on touch devices. Desktop sizes don't change. Apps that carry their own copy of this rule can remove it.
+
 ## 0.22.0
 
 No changes in this release.

@@ -1,5 +1,12 @@
 # @codelitdev/platform-conformance
 
+## 0.23.0
+
+### Patch Changes
+
+- Updated dependencies [808f0ca]
+  - @codelitdev/platform@0.23.0
+
 ## 0.22.0
 
 ### Patch Changes
