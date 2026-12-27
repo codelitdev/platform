@@ -1,6 +1,11 @@
 import { describe, expect, it } from "bun:test";
+import { oauthProvider } from "@better-auth/oauth-provider";
+import { betterAuth } from "better-auth";
+import { toNodeHandler } from "better-auth/node";
+import { jwt } from "better-auth/plugins";
 import express from "express";
 import { withHttpServer } from "../test/http";
+import { createOAuthProviderOptions } from "./better-auth";
 import {
   type CreateOAuthPagesRouterOptions,
   createOAuthPagesRouter,
@@ -46,7 +51,8 @@ function loadLoginScript(
   {
     captchaToken,
     fetchCalls = [],
-  }: { captchaToken?: string; fetchCalls?: RequestInit[] } = {},
+    url = "https://auth.example.com/login",
+  }: { captchaToken?: string; fetchCalls?: RequestInit[]; url?: string } = {},
 ) {
   const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
   if (!script) throw new Error("login_script_missing");
@@ -76,9 +82,12 @@ function loadLoginScript(
   );
   const document = {
     getElementById: (id: string) => elements.get(id) ?? null,
-    querySelectorAll: () => [],
+    querySelectorAll: () => [
+      Object.assign(element("social"), { dataset: { provider: "google" } }),
+    ],
   };
-  const location = { search: "", href: "https://auth.example.com/login" };
+  const { search, href, origin, pathname } = new URL(url);
+  const location = { search, href, origin, pathname, assign() {} };
   const window: Record<string, () => void> = {};
   const turnstile = { reset: () => window.oauthKitCaptchaCleared?.() };
   new Function("document", "location", "fetch", "window", "turnstile", script)(
@@ -97,6 +106,11 @@ function loadLoginScript(
     submit: async () => {
       await listeners.get("email-form:submit")?.({ preventDefault() {} });
       return elements.get("error")?.textContent ?? "";
+    },
+    /** Presses the social button and returns what the page posted. */
+    pressSocial: async () => {
+      await listeners.get("social:click")?.({});
+      return JSON.parse(String(fetchCalls.at(-1)?.body)) as Record<string, string>;
     },
   };
 }
@@ -184,7 +198,7 @@ describe("createOAuthPagesRouter", () => {
       const response = await fetch(`${baseUrl}/oauth/login?client_id=client_1`);
       const html = await response.text();
       expect(html).toContain("var oauth=true");
-      expect(html).toContain("oauthQuery=location.search.slice(1)");
+      expect(html).toContain("oauth_query:pageQuery");
       expect(response.headers.getSetCookie()).toHaveLength(2);
     });
   });
@@ -411,6 +425,155 @@ describe("createOAuthPagesRouter", () => {
       const html = await (await fetch(`${baseUrl}/login`)).text();
       expect(html).toContain('var authBasePath=""');
       expect(html).toContain('post("/email-otp/send-verification-otp"');
+    });
+  });
+
+  it("explains a failed social sign-in from its code alone", async () => {
+    const app = pagesApp({
+      signInErrorMessage: (code) =>
+        code === "NOT_INVITED" ? "Ask <an admin> for an invitation." : undefined,
+    });
+    await withHttpServer(app, async (baseUrl) => {
+      for (const path of ["/login", "/oauth/login"]) {
+        const banner = async (query: string) => {
+          const html = await (await fetch(`${baseUrl}${path}${query}`)).text();
+          expect(html).not.toContain("pwned");
+          return html.match(/<div class="error"[^>]*?( style="[^"]*")?>(.*?)<\/div>/)!;
+        };
+        expect((await banner(""))[1]).toBeUndefined();
+        expect((await banner(""))[2]).toBe("");
+        const cancelled = await banner("?error=access_denied&error_description=pwned");
+        expect(cancelled[1]).toBe(' style="display:block"');
+        expect(cancelled[2]).toBe("Sign-in was cancelled.");
+        expect((await banner("?error=account_not_linked"))[2]).toContain("linked");
+        expect((await banner("?error=%3Cb%3Epwned"))[2]).toBe(
+          "Sign-in failed. Please try again.",
+        );
+        expect((await banner("?error=NOT_INVITED"))[2]).toBe(
+          "Ask &lt;an admin&gt; for an invitation.",
+        );
+      }
+    });
+  });
+
+  it("returns a failed ordinary sign-in to the same page without the old error", async () => {
+    await withHttpServer(pagesApp(), async (baseUrl) => {
+      const page = `${baseUrl}/login?redirect=https%3A%2F%2Fapp.example.com%2Fa`;
+      for (const url of [
+        page,
+        `${page}&error=x`,
+        `${page}&error=x&error_description=y`,
+      ]) {
+        const html = await (await fetch(url)).text();
+        const body = await loadLoginScript(html, Response.json({ url: "/" }), {
+          url,
+        }).pressSocial();
+        expect(body).toEqual({
+          provider: "google",
+          callbackURL: "https://app.example.com/a",
+          errorCallbackURL: page,
+        });
+      }
+      const url = `${baseUrl}/login?error=x`;
+      const html = await (await fetch(url)).text();
+      const body = await loadLoginScript(html, Response.json({ url: "/" }), {
+        url,
+      }).pressSocial();
+      expect(body.errorCallbackURL).toBe(`${baseUrl}/login`);
+    });
+  });
+
+  it("resumes the signed authorization request after a cancelled social sign-in", async () => {
+    const app = express();
+    const handlers: { auth?: ReturnType<typeof toNodeHandler> } = {};
+    app.all("/api/auth/*", (request, response) => handlers.auth!(request, response));
+    app.use(createOAuthPagesRouter({ ...options, authBasePath: "/api/auth" }));
+    await withHttpServer(app, async (baseUrl) => {
+      const auth = betterAuth({
+        baseURL: baseUrl,
+        basePath: "/api/auth",
+        secret: "test-secret-that-is-at-least-thirty-two-characters-long",
+        socialProviders: { google: { clientId: "id", clientSecret: "secret" } },
+        plugins: [
+          jwt(),
+          oauthProvider(
+            createOAuthProviderOptions({
+              loginPage: `${baseUrl}/oauth/login`,
+              consentPage: `${baseUrl}/oauth/consent`,
+              scopes: ["openid"],
+              validAudiences: [`${baseUrl}/mcp`],
+              allowDynamicClientRegistration: true,
+              allowUnauthenticatedDynamicClientRegistration: true,
+              clientRegistrationDefaultScopes: ["openid"],
+            }),
+          ),
+        ],
+      });
+      // Better Auth skips its origin checks under a test runner; keep them on.
+      (await auth.$context).skipOriginCheck = false;
+      handlers.auth = toNodeHandler(auth);
+      const post = (path: string, body: unknown) =>
+        fetch(`${baseUrl}/api/auth${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: baseUrl },
+          body: JSON.stringify(body),
+        });
+
+      const redirectUri = "https://client.example/callback";
+      const client = (await (
+        await post("/oauth2/register", {
+          redirect_uris: [redirectUri],
+          token_endpoint_auth_method: "none",
+        })
+      ).json()) as { client_id: string };
+      const query = new URLSearchParams({
+        client_id: client.client_id,
+        response_type: "code",
+        redirect_uri: redirectUri,
+        scope: "openid",
+        state: "a state+with/odd=characters&more",
+        code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        code_challenge_method: "S256",
+      });
+      const authorization = await fetch(
+        `${baseUrl}/api/auth/oauth2/authorize?${query}`,
+        {
+          headers: { accept: "text/html" },
+          redirect: "manual",
+        },
+      );
+      const loginUrl = authorization.headers.get("location")!;
+      expect(loginUrl).toStartWith(`${baseUrl}/oauth/login?`);
+
+      // Cancel twice: the second attempt starts from the page with the error.
+      let url = loginUrl;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const html = await (await fetch(url)).text();
+        const body = await loadLoginScript(html, Response.json({ url: "/" }), {
+          url,
+        }).pressSocial();
+        expect(body.oauth_query).toBe(new URL(loginUrl).search.slice(1));
+        const started = await post("/sign-in/social", body);
+        expect(started.status).toBe(200);
+        const google = new URL(((await started.json()) as { url: string }).url);
+        const cookie = started.headers
+          .getSetCookie()
+          .map((item) => item.split(";", 1)[0])
+          .join("; ");
+        const cancelled = await fetch(
+          `${baseUrl}/api/auth/callback/google?error=access_denied&error_description=No&state=${google.searchParams.get("state")}`,
+          { headers: { cookie }, redirect: "manual" },
+        );
+        url = cancelled.headers.get("location")!;
+        expect(url).toStartWith(`${loginUrl}&error=access_denied`);
+        expect(await (await fetch(url)).text()).toContain("Sign-in was cancelled.");
+      }
+      // The signature really does cover the whole query.
+      const altered = await post("/sign-in/social", {
+        provider: "google",
+        oauth_query: new URL(url).search.slice(1),
+      });
+      expect(altered.status).toBe(400);
     });
   });
 });

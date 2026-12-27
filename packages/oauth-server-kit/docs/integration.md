@@ -383,6 +383,19 @@ Configure social providers independently in each product's Better Auth
 instance, then add matching `social` entries to `loginMethods`. Provider
 credentials never enter this package.
 
+When a social sign-in fails or is cancelled, the person returns to the hosted
+page they started on and can try again, including in the middle of an OAuth
+authorization. To word your product's own error codes, pass
+`signInErrorMessage`; return `undefined` to keep the kit's message:
+
+```ts
+createOAuthPagesRouter({
+    // ...
+    signInErrorMessage: (code) =>
+        code === "NOT_INVITED" ? "Ask an admin for an invitation." : undefined,
+});
+```
+
 An individual product can later add Better Auth's SSO plugin for enterprise
 OIDC or SAML. That product remains responsible for account provisioning and
 authorization. There is no shared CodeLit session, issuer, user table, or

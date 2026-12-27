@@ -20,6 +20,9 @@ export interface CreateOAuthPagesRouterOptions {
   faviconUrl?: string;
   primaryColor?: string;
   captcha?: HostedLoginCaptcha;
+  /** Words a failed social sign-in for the login pages, from Better Auth's
+   * `error` code. Return undefined to use the kit's own message. */
+  signInErrorMessage?: (code: string) => string | undefined;
 }
 
 type NormalizedOptions = Omit<
@@ -233,7 +236,24 @@ function clearLegacyCookies(response: Response, names: readonly string[] | undef
   }
 }
 
-function loginMarkup(options: NormalizedOptions): string {
+/** The message for a social sign-in that came back to the page with an `error`.
+ * Only the code is used: anyone can write a link with an `error_description`. */
+function returnedError(code: unknown, options: NormalizedOptions): string {
+  if (typeof code !== "string" || !code) return "";
+  const message = options.signInErrorMessage?.(code);
+  if (message) return message;
+  switch (code) {
+    case "access_denied":
+      return "Sign-in was cancelled.";
+    case "account_not_linked":
+      return "This sign-in couldn't be linked to your existing account. Sign in another way.";
+    default:
+      return "Sign-in failed. Please try again.";
+  }
+}
+
+function loginMarkup(options: NormalizedOptions, errorCode: unknown): string {
+  const error = returnedError(errorCode, options);
   const emailMethod = options.loginMethods.find(
     (method) => method.type === "email-otp",
   );
@@ -252,20 +272,23 @@ function loginMarkup(options: NormalizedOptions): string {
     : "";
   const social = socialMethods.map(socialButton).join("");
   const divider = email && social ? '<div class="divider">or</div>' : "";
-  return `${brandMark(options)}<h1>Sign in to ${escapeHtml(options.appName)}</h1><div class="error" id="error" role="alert"></div>${email}${divider}${social}`;
+  return `${brandMark(options)}<h1>Sign in to ${escapeHtml(options.appName)}</h1><div class="error" id="error" role="alert"${error ? ' style="display:block"' : ""}>${escapeHtml(error)}</div>${email}${divider}${social}`;
 }
 
 function loginScript(options: NormalizedOptions, oauth: boolean, redirect?: string) {
   const authBasePath = scriptLiteral(options.authBasePath);
   const redirectTarget = scriptLiteral(redirect ?? "");
+  // Better Auth appends `error` (and `error_description`) to errorCallbackURL.
+  // The page drops them from the end of its query: an authorization request is
+  // signed as a whole, so it can't be resumed with anything added.
   return `<script>(function(){
-var authBasePath=${authBasePath};var oauth=${oauth};var captcha=${Boolean(options.captcha)};var oauthQuery=location.search.slice(1);var redirectTarget=${redirectTarget};var errorEl=document.getElementById("error");
+var authBasePath=${authBasePath};var oauth=${oauth};var captcha=${Boolean(options.captcha)};var pageQuery=location.search.slice(1).replace(/(^|&)error=[^&]*(&error_description=[^&]*)?$/,"");var redirectTarget=${redirectTarget};var errorEl=document.getElementById("error");
 function showError(message){errorEl.textContent=message||"Sign-in failed. Please try again.";errorEl.style.display="block"}function clearError(){errorEl.style.display="none"}
 async function post(path,body,headers){var response=await fetch(authBasePath+path,{method:"POST",headers:{"content-type":"application/json",accept:"application/json",...headers},body:JSON.stringify(body)});var data={};try{data=await response.json()}catch{}if(!response.ok)throw new Error(typeof data.message==="string"&&data.message?data.message:"Sign-in failed. Please try again.");return data}
 function follow(data){var target=data.url||data.redirect_uri||redirectTarget;if(!target)throw new Error("Sign-in failed. Please try again.");location.assign(target)}
 var emailForm=document.getElementById("email-form"),otpForm=document.getElementById("otp-form"),email="";
-if(emailForm){var emailSubmit=document.getElementById("email-submit");if(captcha){window.oauthKitCaptchaSolved=function(){emailSubmit.disabled=false};window.oauthKitCaptchaCleared=function(){emailSubmit.disabled=true}}emailForm.addEventListener("submit",async function(event){event.preventDefault();clearError();email=document.getElementById("email").value;var headers={};if(captcha){var token=emailForm.querySelector('input[name="cf-turnstile-response"]');if(!token||!token.value){showError("Complete the security check, then try again.");return}headers["x-captcha-response"]=token.value}emailSubmit.disabled=true;try{await post("/email-otp/send-verification-otp",{email:email,type:"sign-in",...(oauth?{oauth_query:oauthQuery}:{})},headers);emailForm.hidden=true;otpForm.hidden=false}catch(error){showError(error.message)}finally{if(captcha&&typeof turnstile!=="undefined"){turnstile.reset()}else{emailSubmit.disabled=false}}});otpForm.addEventListener("submit",async function(event){event.preventDefault();clearError();try{var data=await post("/sign-in/email-otp",{email:email,otp:document.getElementById("otp").value,name:email.split("@")[0],...(oauth?{oauth_query:oauthQuery}:{})});follow(data)}catch(error){showError(error.message)}});document.getElementById("change-email").addEventListener("click",function(){otpForm.hidden=true;emailForm.hidden=false;clearError()})}
-document.querySelectorAll("button.social").forEach(function(button){button.addEventListener("click",async function(){clearError();button.disabled=true;try{var body={provider:button.dataset.provider,...(oauth?{oauth_query:oauthQuery}:{callbackURL:redirectTarget,errorCallbackURL:location.href})};follow(await post("/sign-in/social",body))}catch(error){showError(error.message);button.disabled=false}})});
+if(emailForm){var emailSubmit=document.getElementById("email-submit");if(captcha){window.oauthKitCaptchaSolved=function(){emailSubmit.disabled=false};window.oauthKitCaptchaCleared=function(){emailSubmit.disabled=true}}emailForm.addEventListener("submit",async function(event){event.preventDefault();clearError();email=document.getElementById("email").value;var headers={};if(captcha){var token=emailForm.querySelector('input[name="cf-turnstile-response"]');if(!token||!token.value){showError("Complete the security check, then try again.");return}headers["x-captcha-response"]=token.value}emailSubmit.disabled=true;try{await post("/email-otp/send-verification-otp",{email:email,type:"sign-in",...(oauth?{oauth_query:pageQuery}:{})},headers);emailForm.hidden=true;otpForm.hidden=false}catch(error){showError(error.message)}finally{if(captcha&&typeof turnstile!=="undefined"){turnstile.reset()}else{emailSubmit.disabled=false}}});otpForm.addEventListener("submit",async function(event){event.preventDefault();clearError();try{var data=await post("/sign-in/email-otp",{email:email,otp:document.getElementById("otp").value,name:email.split("@")[0],...(oauth?{oauth_query:pageQuery}:{})});follow(data)}catch(error){showError(error.message)}});document.getElementById("change-email").addEventListener("click",function(){otpForm.hidden=true;emailForm.hidden=false;clearError()})}
+document.querySelectorAll("button.social").forEach(function(button){button.addEventListener("click",async function(){clearError();button.disabled=true;try{var body={provider:button.dataset.provider,errorCallbackURL:location.origin+location.pathname+(pageQuery?"?"+pageQuery:""),...(oauth?{oauth_query:pageQuery}:{callbackURL:redirectTarget})};follow(await post("/sign-in/social",body))}catch(error){showError(error.message);button.disabled=false}})});
 })();</script>`;
 }
 
@@ -296,13 +319,14 @@ export function createOAuthPagesRouter(
       .send(
         page(
           `Sign in to ${options.appName}`,
-          loginMarkup(options) + loginScript(options, false, redirect),
+          loginMarkup(options, request.query.error) +
+            loginScript(options, false, redirect),
           options,
         ),
       );
   });
 
-  router.get("/oauth/login", (_request, response) => {
+  router.get("/oauth/login", (request, response) => {
     frameProtection(response);
     clearLegacyCookies(response, options.legacyHostOnlySessionCookieNames);
     response
@@ -310,7 +334,7 @@ export function createOAuthPagesRouter(
       .send(
         page(
           `Sign in to ${options.appName}`,
-          loginMarkup(options) + loginScript(options, true),
+          loginMarkup(options, request.query.error) + loginScript(options, true),
           options,
         ),
       );
