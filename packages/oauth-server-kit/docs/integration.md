@@ -209,6 +209,10 @@ app.use(
             provider: "cloudflare-turnstile",
             siteKey: process.env.TURNSTILE_SITE_KEY!,
         },
+        // Optional notice under the sign-in methods. Leave out a link the
+        // deployment has no page for, such as on a self-hosted install.
+        termsUrl: "https://example.com/terms",
+        privacyUrl: "https://example.com/privacy",
         // Use only during a host-only to shared-domain cookie migration.
         legacyHostOnlySessionCookieNames: [
             "__Secure-better-auth.session_token",
