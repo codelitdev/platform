@@ -57,6 +57,13 @@
       "when": 1797261877770,
       "tag": "0007_majestic_ronan",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798353376228,
+      "tag": "0008_fuzzy_puck",
+      "breakpoints": true
     }
   ]
 }

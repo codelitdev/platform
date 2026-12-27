@@ -206,6 +206,30 @@ export async function runBillingProviderContract(
   );
   assert(retrieved.observedAt instanceof Date, "observedAt");
 
+  if (adapter.capabilities.planChanges && adapter.previewSubscriptionPlanChange) {
+    const quote = await adapter.previewSubscriptionPlanChange({
+      providerSubscriptionId: paid.providerSubscriptionId,
+      targetProviderProductId: helpers.otherProductId,
+      effectiveAt: "immediately",
+      prorationMode: "prorated_immediately",
+    });
+    assert(quote.provider === adapter.provider, "quote provider");
+    assert(/^[A-Z]{3}$/.test(quote.currency), "quote currency");
+    assert(
+      Number.isSafeInteger(quote.amountDueNowMinor) && quote.amountDueNowMinor >= 0,
+      "quote amount due",
+    );
+    assert(
+      Array.isArray(quote.currentDiscounts) && Array.isArray(quote.newDiscounts),
+      "quote discounts",
+    );
+    const unchanged = await adapter.retrieveSubscription(paid.providerSubscriptionId);
+    assert(
+      unchanged.providerProductId === helpers.productId,
+      "preview changes nothing",
+    );
+  }
+
   if (adapter.capabilities.planChanges) {
     if (helpers.injectTimeoutAfter) {
       helpers.injectTimeoutAfter("planChange");

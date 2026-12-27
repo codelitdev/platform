@@ -1,5 +1,6 @@
 import type { CanonicalSubscriptionStatus } from "../../core/ids.js";
 import type { SubscriptionSnapshot } from "../../core/subscription.js";
+import type { PlanChangePaymentStatus, SubscriptionDiscount } from "../contract.js";
 
 export function dateOrNull(value: unknown): Date | null {
   if (typeof value !== "string" || !value) return null;
@@ -101,4 +102,32 @@ export function mapDodoHttpError(
   if (status === 429) return "rate_limited";
   if (status >= 400 && status < 500) return "invalid";
   return "unavailable";
+}
+
+/** Dodo payment statuses: only `succeeded`, `failed` and `cancelled` are final. */
+export function mapDodoPaymentStatus(status: string): PlanChangePaymentStatus {
+  const value = status.toLowerCase();
+  if (value === "succeeded") return "succeeded";
+  if (value === "failed" || value === "cancelled") return "failed";
+  return "pending";
+}
+
+export function normalizeDodoDiscounts(value: unknown): SubscriptionDiscount[] {
+  if (!Array.isArray(value)) return [];
+  const discounts: SubscriptionDiscount[] = [];
+  for (const row of value as Array<Record<string, unknown>>) {
+    const code = row?.code;
+    const amount = Number(row?.amount);
+    if (typeof code !== "string" || code.length === 0 || !Number.isFinite(amount)) {
+      continue;
+    }
+    const cycles = row.cycles_remaining;
+    discounts.push({
+      code,
+      type: row.type === "percentage" ? "percentage" : "flat",
+      amount,
+      cyclesRemaining: typeof cycles === "number" ? cycles : null,
+    });
+  }
+  return discounts;
 }

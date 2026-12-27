@@ -14,10 +14,14 @@ import type {
   CheckoutSessionSnapshot,
   CreateCheckoutInput,
   CreateCustomerInput,
+  PlanChangePaymentStatus,
   PortalSession,
   ProviderCapabilities,
   RawWebhookRequest,
+  SubscriptionDiscount,
   SubscriptionPlanChangeInput,
+  SubscriptionPlanChangePreviewInput,
+  SubscriptionPlanChangeQuote,
   SubscriptionPlanChangeResult,
 } from "../contract.js";
 
@@ -34,6 +38,28 @@ export type FakeProviderControls = {
   outage?: boolean;
   delayMs?: number;
   timeoutAfter?: Partial<Record<MutationName, boolean>>;
+  /**
+   * How an immediate plan change's payment goes. `succeeded` (default)
+   * applies the change at once; `pending` leaves it waiting until
+   * `settlePlanChangePayment`.
+   */
+  planChangePayment?: "succeeded" | "pending";
+};
+
+type FakeDiscount = {
+  type: "percentage" | "flat";
+  /** Basis points for `percentage`, minor units for `flat`. */
+  amount: number;
+  /** Product IDs it applies to; empty means every product. */
+  restrictedTo: string[];
+  preserveOnPlanChange: boolean;
+};
+
+type PendingPlanChangePayment = {
+  subscriptionId: string;
+  productId: string;
+  discountCodes: string[];
+  status: PlanChangePaymentStatus;
 };
 
 type StoredCheckout = Checkout & {
@@ -65,6 +91,7 @@ export class FakeBillingProvider implements BillingProviderAdapter {
     portalPlanChanges: false,
     portalIntervalChanges: false,
     proratedPlanChanges: true,
+    planChangeDiscounts: true,
     mutationRecovery: {
       createCustomer: "idempotency_key",
       createCheckout: "idempotency_key",
@@ -84,12 +111,17 @@ export class FakeBillingProvider implements BillingProviderAdapter {
   private cancellationsByKey = new Map<string, string>();
   private resumptionsByKey = new Map<string, string>();
   private subscriptions = new Map<string, SubscriptionSnapshot>();
+  private discounts = new Map<string, FakeDiscount>();
+  private subscriptionDiscounts = new Map<string, string[]>();
+  private planChangePayments = new Map<string, PendingPlanChangePayment>();
+  private scheduledPlanChanges = new Map<string, string>();
   private nextId = 1;
   controls: FakeProviderControls = {};
   lastCreateCustomerInput: CreateCustomerInput | null = null;
   lastCreateCheckoutInput: CreateCheckoutInput | null = null;
   createCustomerCalls: CreateCustomerInput[] = [];
   createCheckoutCalls: CreateCheckoutInput[] = [];
+  planChangeCalls: SubscriptionPlanChangeInput[] = [];
 
   constructor(options: { webhookKey?: string; clock?: Clock; provider?: string } = {}) {
     // A second name lets tests run two providers side by side.
@@ -103,6 +135,160 @@ export class FakeBillingProvider implements BillingProviderAdapter {
       ...product,
       provider: this.provider,
     });
+  }
+
+  seedDiscount(
+    code: string,
+    discount: Partial<FakeDiscount> & Pick<FakeDiscount, "amount">,
+  ): void {
+    this.discounts.set(code, {
+      type: discount.type ?? "percentage",
+      amount: discount.amount,
+      restrictedTo: discount.restrictedTo ?? [],
+      preserveOnPlanChange: discount.preserveOnPlanChange ?? false,
+    });
+  }
+
+  /** Puts discounts on a subscription, as a checkout with codes would. */
+  setSubscriptionDiscounts(subscriptionId: string, codes: string[]): void {
+    this.subscriptionDiscounts.set(subscriptionId, [...codes]);
+  }
+
+  subscriptionDiscountCodes(subscriptionId: string): string[] {
+    return [...(this.subscriptionDiscounts.get(subscriptionId) ?? [])];
+  }
+
+  /** The plan change scheduled for the subscription's next billing date, if any. */
+  scheduledPlanChange(subscriptionId: string): string | null {
+    return this.scheduledPlanChanges.get(subscriptionId) ?? null;
+  }
+
+  /** Finishes a plan change's payment left `pending` by `controls.planChangePayment`. */
+  settlePlanChangePayment(paymentId: string, status: "succeeded" | "failed"): void {
+    const payment = this.planChangePayments.get(paymentId);
+    if (payment?.status !== "pending") {
+      throw new BillingProviderError("invalid", "payment_not_pending");
+    }
+    payment.status = status;
+    if (status === "succeeded") {
+      this.applyPlan(payment.subscriptionId, payment.productId, payment.discountCodes);
+    }
+  }
+
+  private applyPlan(subscriptionId: string, productId: string, codes: string[]): void {
+    const current = this.subscriptions.get(subscriptionId)!;
+    this.subscriptions.set(subscriptionId, {
+      ...current,
+      providerProductId: productId,
+      providerOccurredAt: this.clock.now(),
+      observedAt: this.clock.now(),
+      providerVersion: this.nextVersion(current.providerVersion),
+    });
+    this.subscriptionDiscounts.set(subscriptionId, codes);
+  }
+
+  private describeDiscount(code: string): SubscriptionDiscount {
+    const discount = this.discounts.get(code)!;
+    return {
+      code,
+      type: discount.type,
+      amount: discount.amount,
+      cyclesRemaining: null,
+    };
+  }
+
+  private discountedAmount(amountMinor: number, codes: string[]): number {
+    let amount = amountMinor;
+    for (const code of codes) {
+      const discount = this.discounts.get(code);
+      if (!discount) continue;
+      amount =
+        discount.type === "percentage"
+          ? Math.round((amount * (10_000 - discount.amount)) / 10_000)
+          : amount - discount.amount;
+    }
+    return Math.max(0, amount);
+  }
+
+  /**
+   * Prices a plan change. The fake charges the whole difference between the
+   * discounted prices instead of prorating by time.
+   */
+  private priceChange(input: SubscriptionPlanChangePreviewInput) {
+    const current = this.subscriptions.get(input.providerSubscriptionId);
+    if (!current) {
+      throw new BillingProviderError("invalid", "subscription_not_found");
+    }
+    const target = this.products.get(input.targetProviderProductId);
+    if (!target) {
+      throw new BillingProviderError("invalid", "product_not_found");
+    }
+    const currentCodes = this.subscriptionDiscountCodes(current.providerSubscriptionId);
+    let codes: string[];
+    if (Array.isArray(input.discountCodes)) {
+      for (const code of input.discountCodes) {
+        const discount = this.discounts.get(code);
+        if (
+          !discount ||
+          (discount.restrictedTo.length > 0 &&
+            !discount.restrictedTo.includes(target.providerProductId))
+        ) {
+          throw new BillingProviderError("invalid", "discount_invalid");
+        }
+      }
+      codes = [...input.discountCodes];
+    } else {
+      codes = currentCodes.filter((code) => {
+        const discount = this.discounts.get(code);
+        return (
+          discount?.preserveOnPlanChange &&
+          (discount.restrictedTo.length === 0 ||
+            discount.restrictedTo.includes(target.providerProductId))
+        );
+      });
+    }
+    const currentProduct = this.products.get(current.providerProductId);
+    const newAmount = this.discountedAmount(target.amountMinor, codes);
+    const oldAmount = currentProduct
+      ? this.discountedAmount(currentProduct.amountMinor, currentCodes)
+      : 0;
+    const amountDueNowMinor =
+      input.effectiveAt === "immediately" &&
+      input.prorationMode === "prorated_immediately"
+        ? Math.max(0, newAmount - oldAmount)
+        : 0;
+    return { current, target, currentCodes, codes, newAmount, amountDueNowMinor };
+  }
+
+  async previewSubscriptionPlanChange(
+    input: SubscriptionPlanChangePreviewInput,
+  ): Promise<SubscriptionPlanChangeQuote> {
+    await this.failIfControlled();
+    const priced = this.priceChange(input);
+    return {
+      provider: this.provider,
+      currency: priced.target.currency,
+      amountDueNowMinor: priced.amountDueNowMinor,
+      taxDueNowMinor: null,
+      recurringAmountMinor: priced.newAmount,
+      nextBillingAt: priced.current.currentPeriodEndsAt,
+      currentDiscounts: priced.currentCodes
+        .filter((code) => this.discounts.has(code))
+        .map((code) => this.describeDiscount(code)),
+      newDiscounts: priced.codes.map((code) => this.describeDiscount(code)),
+    };
+  }
+
+  async retrievePlanChangePayment(paymentId: string): Promise<PlanChangePaymentStatus> {
+    await this.failIfControlled();
+    return this.planChangePayments.get(paymentId)?.status ?? "succeeded";
+  }
+
+  async cancelScheduledPlanChange(subscriptionId: string): Promise<void> {
+    await this.failIfControlled();
+    if (!this.scheduledPlanChanges.delete(subscriptionId)) {
+      throw new BillingProviderError("invalid", "no_scheduled_plan_change");
+    }
   }
 
   seedDefaultCatalog(): void {
@@ -338,29 +524,39 @@ export class FakeBillingProvider implements BillingProviderAdapter {
   async changeSubscriptionPlan(
     input: SubscriptionPlanChangeInput,
   ): Promise<SubscriptionPlanChangeResult> {
-    const current = this.subscriptions.get(input.providerSubscriptionId);
-    if (!current) {
-      throw new BillingProviderError("invalid", "subscription_not_found");
-    }
-    if (!this.products.has(input.targetProviderProductId)) {
-      throw new BillingProviderError("invalid", "product_not_found");
-    }
+    this.planChangeCalls.push(input);
     if (!this.planChangesByKey.has(input.idempotencyKey)) {
-      if (input.effectiveAt === "immediately") {
-        this.subscriptions.set(input.providerSubscriptionId, {
-          ...current,
-          providerProductId: input.targetProviderProductId,
-          providerOccurredAt: this.clock.now(),
-          observedAt: this.clock.now(),
-          providerVersion: String(Number(current.providerVersion ?? "0") + 1),
+      const priced = this.priceChange(input);
+      const paymentId =
+        input.prorationMode === "prorated_immediately" ? `pay_${this.nextId++}` : null;
+      const waitForPayment =
+        input.effectiveAt === "immediately" &&
+        paymentId !== null &&
+        priced.amountDueNowMinor > 0 &&
+        this.controls.planChangePayment === "pending";
+      if (paymentId) {
+        this.planChangePayments.set(paymentId, {
+          subscriptionId: input.providerSubscriptionId,
+          productId: input.targetProviderProductId,
+          discountCodes: priced.codes,
+          status: waitForPayment ? "pending" : "succeeded",
         });
+      }
+      if (input.effectiveAt === "next_billing_date") {
+        this.scheduledPlanChanges.set(
+          input.providerSubscriptionId,
+          input.targetProviderProductId,
+        );
+      } else if (!waitForPayment) {
+        this.applyPlan(
+          input.providerSubscriptionId,
+          input.targetProviderProductId,
+          priced.codes,
+        );
       }
       this.planChangesByKey.set(input.idempotencyKey, {
         provider: this.provider,
-        providerPaymentId:
-          input.prorationMode === "prorated_immediately"
-            ? `pay_${this.nextId++}`
-            : null,
+        providerPaymentId: paymentId,
         paymentUrl: null,
       });
     }

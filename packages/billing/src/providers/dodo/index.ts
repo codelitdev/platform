@@ -14,15 +14,21 @@ import type {
   CreateCheckoutInput,
   CreateCustomerInput,
   DodoBillingProviderOptions,
+  PlanChangePaymentStatus,
   PortalSession,
   ProviderCapabilities,
   RawWebhookRequest,
+  SubscriptionDiscount,
   SubscriptionPlanChangeInput,
+  SubscriptionPlanChangePreviewInput,
+  SubscriptionPlanChangeQuote,
   SubscriptionPlanChangeResult,
 } from "../contract.js";
 import {
   dateOrNull,
   mapDodoHttpError,
+  mapDodoPaymentStatus,
+  normalizeDodoDiscounts,
   normalizeDodoSubscription,
 } from "./normalize.js";
 
@@ -30,6 +36,27 @@ function providerError(error: unknown): BillingProviderError {
   const status = Number((error as { status?: number })?.status ?? 0);
   void error;
   return new BillingProviderError(mapDodoHttpError(status), "provider_request_failed");
+}
+
+/** Dodo reads an absent `discount_codes` as "keep discounts that carry over". */
+function discountCodesParam(codes: string[] | null | undefined): {
+  discount_codes?: string[];
+} {
+  return Array.isArray(codes) ? { discount_codes: codes } : {};
+}
+
+/**
+ * Dodo accepts only `full_immediately` with `effective_at: next_billing_date`:
+ * nothing is billed now and the new price is charged in full at renewal,
+ * which is what `do_not_bill` means for a scheduled change.
+ */
+function dodoProrationMode(input: {
+  effectiveAt: "immediately" | "next_billing_date";
+  prorationMode: "prorated_immediately" | "do_not_bill";
+}): "prorated_immediately" | "do_not_bill" | "full_immediately" {
+  return input.effectiveAt === "next_billing_date"
+    ? "full_immediately"
+    : input.prorationMode;
 }
 
 export function createDodoBillingProvider(
@@ -46,6 +73,7 @@ export class DodoBillingProvider implements BillingProviderAdapter {
     portalPlanChanges: false,
     portalIntervalChanges: false,
     proratedPlanChanges: true,
+    planChangeDiscounts: true,
     mutationRecovery: {
       createCustomer: "idempotency_key",
       createCheckout: "idempotency_key",
@@ -203,8 +231,9 @@ export class DodoBillingProvider implements BillingProviderAdapter {
           product_id: input.targetProviderProductId,
           quantity: 1,
           effective_at: input.effectiveAt,
-          proration_billing_mode: input.prorationMode,
+          proration_billing_mode: dodoProrationMode(input),
           on_payment_failure: "prevent_change",
+          ...discountCodesParam(input.discountCodes),
         },
         { idempotencyKey: input.idempotencyKey },
       );
@@ -213,6 +242,108 @@ export class DodoBillingProvider implements BillingProviderAdapter {
         providerPaymentId: response.payment_id ?? null,
         paymentUrl: response.payment_link ?? null,
       };
+    } catch (error) {
+      if (error instanceof BillingProviderError) throw error;
+      throw providerError(error);
+    }
+  }
+
+  async previewSubscriptionPlanChange(
+    input: SubscriptionPlanChangePreviewInput,
+  ): Promise<SubscriptionPlanChangeQuote> {
+    try {
+      const current = (await this.withReadRetry(() =>
+        this.client.subscriptions.retrieve(input.providerSubscriptionId),
+      )) as unknown as Record<string, unknown>;
+      const preview = await this.client.subscriptions.previewChangePlan(
+        input.providerSubscriptionId,
+        {
+          product_id: input.targetProviderProductId,
+          quantity: 1,
+          effective_at: input.effectiveAt,
+          proration_billing_mode: dodoProrationMode(input),
+          on_payment_failure: "prevent_change",
+          ...discountCodesParam(input.discountCodes),
+        },
+      );
+      const summary = preview.immediate_charge?.summary;
+      const newPlan = preview.new_plan as unknown as Record<string, unknown>;
+      const chargedAtChange = Number(summary?.total_amount ?? 0);
+      if (!Number.isSafeInteger(chargedAtChange) || chargedAtChange < 0) {
+        throw new BillingProviderError("invalid", "provider_quote_invalid");
+      }
+      // For a scheduled change Dodo prices the charge made at the renewal
+      // the change waits for, and new_plan.next_billing_date is the renewal
+      // after that. Nothing is due today; the new plan starts at the current
+      // renewal.
+      const scheduled = input.effectiveAt === "next_billing_date";
+      const amountDueNowMinor = scheduled ? 0 : chargedAtChange;
+      const tax = scheduled ? 0 : summary?.tax;
+      const recurring = newPlan?.recurring_pre_tax_amount;
+      return {
+        provider: this.provider,
+        currency: String(summary?.currency ?? newPlan?.currency ?? "").toUpperCase(),
+        amountDueNowMinor,
+        taxDueNowMinor: typeof tax === "number" && Number.isFinite(tax) ? tax : null,
+        recurringAmountMinor:
+          typeof recurring === "number" && Number.isFinite(recurring)
+            ? recurring
+            : null,
+        nextBillingAt: dateOrNull(
+          scheduled ? current?.next_billing_date : newPlan?.next_billing_date,
+        ),
+        currentDiscounts: normalizeDodoDiscounts(current?.discounts),
+        newDiscounts: await this.previewedDiscounts(current, newPlan),
+      };
+    } catch (error) {
+      if (error instanceof BillingProviderError) throw error;
+      throw providerError(error);
+    }
+  }
+
+  /**
+   * The discount the subscription keeps after a previewed change. Dodo's
+   * preview echoes the subscription's current `discounts` in
+   * `new_plan.discounts` even when the change drops them, so only
+   * `new_plan.discount_id` says what applies: null means no discount.
+   */
+  private async previewedDiscounts(
+    current: Record<string, unknown> | undefined,
+    newPlan: Record<string, unknown> | undefined,
+  ): Promise<SubscriptionDiscount[]> {
+    const discountId = newPlan?.discount_id;
+    if (typeof discountId !== "string" || discountId.length === 0) return [];
+    const cycles = newPlan?.discount_cycles_remaining;
+    const withCycles = (rows: SubscriptionDiscount[]) =>
+      rows.map((row) => ({
+        ...row,
+        cyclesRemaining: typeof cycles === "number" ? cycles : row.cyclesRemaining,
+      }));
+    const known = (Array.isArray(current?.discounts) ? current.discounts : []).filter(
+      (row) => (row as Record<string, unknown>)?.discount_id === discountId,
+    );
+    if (known.length > 0) return withCycles(normalizeDodoDiscounts(known));
+    const discount = await this.withReadRetry(() =>
+      this.client.discounts.retrieve(discountId),
+    );
+    return withCycles(normalizeDodoDiscounts([discount]));
+  }
+
+  async retrievePlanChangePayment(paymentId: string): Promise<PlanChangePaymentStatus> {
+    try {
+      const payment = await this.withReadRetry(() =>
+        this.client.payments.retrieve(paymentId),
+      );
+      return mapDodoPaymentStatus(String(payment.status ?? ""));
+    } catch (error) {
+      if (error instanceof BillingProviderError) throw error;
+      throw providerError(error);
+    }
+  }
+
+  async cancelScheduledPlanChange(subscriptionId: string): Promise<void> {
+    try {
+      await this.client.subscriptions.cancelChangePlan(subscriptionId);
     } catch (error) {
       if (error instanceof BillingProviderError) throw error;
       throw providerError(error);
@@ -393,9 +524,19 @@ export class DodoBillingProvider implements BillingProviderAdapter {
       eventBrandId !== undefined &&
       eventBrandId !== this.brandId;
     const isSubscription = String(event.type).startsWith("subscription.");
+    // A failed or cancelled payment of a subscription (such as a plan
+    // change's) is routed to that subscription, so the worker re-reads it and
+    // settles a plan change waiting on the payment. Other payment events
+    // stay ignored.
+    const isFailedSubscriptionPayment =
+      (event.type === "payment.failed" || event.type === "payment.cancelled") &&
+      typeof data.subscription_id === "string" &&
+      data.subscription_id.length > 0;
     const subscriptionId = isSubscription
       ? String(data.subscription_id ?? data.id ?? "") || null
-      : null;
+      : isFailedSubscriptionPayment
+        ? String(data.subscription_id)
+        : null;
     const metadata = data.metadata as
       | { checkoutAttemptId?: string; catalogKey?: string }
       | undefined;

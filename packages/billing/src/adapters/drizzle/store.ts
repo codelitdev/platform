@@ -245,6 +245,9 @@ export function createDrizzleBillingStore(
       targetOfferKey: String(row.targetOfferKey),
       effectiveAt: row.effectiveAt as PlanChangeAttempt["effectiveAt"],
       prorationMode: row.prorationMode as PlanChangeAttempt["prorationMode"],
+      discountCodes: Array.isArray(row.discountCodes)
+        ? (row.discountCodes as unknown[]).map(String)
+        : null,
       status: row.status as PlanChangeAttempt["status"],
       lastError: (row.lastError as string | null) ?? null,
       providerPaymentId: (row.providerPaymentId as string | null) ?? null,
@@ -849,6 +852,13 @@ export function createDrizzleBillingStore(
               eq(changes.status as never, "pending"),
               isNotNull(changes.lastError as never),
             ),
+            // An immediate change waiting on its payment: reconciliation
+            // asks the provider whether the payment succeeded or failed.
+            and(
+              eq(changes.status as never, "pending"),
+              eq(changes.effectiveAt as never, "immediately"),
+              isNotNull(changes.providerPaymentId as never),
+            ),
           ),
           lte(changes.updatedAt as never, updatedBefore),
         ),
@@ -919,6 +929,7 @@ export function createDrizzleBillingStore(
           targetOfferKey: attempt.targetOfferKey,
           effectiveAt: attempt.effectiveAt,
           prorationMode: attempt.prorationMode,
+          discountCodes: attempt.discountCodes ?? null,
           providerPaymentId: attempt.providerPaymentId ?? null,
           paymentUrlEncrypted: attempt.paymentUrlEncrypted ?? null,
           status: attempt.status,

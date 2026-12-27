@@ -331,6 +331,21 @@ await billing.startPlanChange({
 
 Submit the catalog revision the user saw; a stale revision fails with `catalog_changed` and may include the current public catalog.
 
+Show the price before charging. `previewPlanChange` takes the same request (no grant) and returns what the provider would charge, without changing anything. Pass the amount the payer saw as `expectedAmountDueMinor`; if the price changed meanwhile, `startPlanChange` fails with `plan_change_quote_changed` and the new quote in `error.details.quote`.
+
+```ts
+const request = { entity, payer, offerKey: "business_month", catalogRevision,
+    effectiveAt: "immediately", prorationMode: "prorated_immediately",
+    discountCodes: ["COMP100"] }; // optional
+const quote = await billing.previewPlanChange(request);
+// quote.amountDueNowMinor, quote.recurringAmountMinor, quote.currentDiscounts, quote.newDiscounts
+await billing.startPlanChange({ ...request, grant, expectedAmountDueMinor: quote.amountDueNowMinor });
+```
+
+Leave `discountCodes` out to keep the provider's own carry-over rules; compare `currentDiscounts` with `newDiscounts` to warn about a discount the new plan loses. An array replaces the subscription's discounts (`[]` removes them). A code the provider rejects fails with `discount_invalid`. Providers without `previewSubscriptionPlanChange`, or without the `planChangeDiscounts` capability for codes, fail with `plan_change_not_supported`.
+
+An immediate change with a payment stays `pending` until the payment settles. If it fails, reconciliation and the subscription's webhooks mark the attempt `failed` (`lastError: "payment_failed"`) and the payer can try again. `cancelPlanChange({ grant, entity, payer })` (a `plan_change` grant) cancels a change scheduled for the next billing date; an immediate change whose payment is still in progress fails with `plan_change_payment_in_progress`. See [ADR 0025](../../docs/decisions/0025-plan-change-preview-and-payment-settlement.md).
+
 `cancel`, `resumeCancellation`, and `startPlanChange` read the subscription back from the provider after the change, so `commercialState` reflects it before the webhook arrives. `cancel` schedules cancellation at the end of the paid period. The subscription stays the entitlement source until `paidThroughAt`, and `commercialState` reports `cancelAtPeriodEnd: true` meanwhile, so show the end date and offer to resume. `resumeCancellation` clears a scheduled cancellation and uses a `cancellation` grant. Once the period ends, the provider's webhook or `runDeadlineBatch` removes the entitlement. See [ADR 0010](../../docs/decisions/0010-cancel-at-period-end.md).
 
 ```ts

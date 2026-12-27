@@ -177,7 +177,11 @@ export interface BillingStore {
     now: Date,
     limit: number,
   ): Promise<CheckoutAttempt[]> | CheckoutAttempt[];
-  /** Plan changes still `creating`, or `pending` after an error, last updated before `updatedBefore`. */
+  /**
+   * Plan changes last updated before `updatedBefore` that are still
+   * `creating`, `pending` after an error, or `pending` on an immediate
+   * change's payment.
+   */
   listStuckPlanChanges(
     updatedBefore: Date,
     limit: number,

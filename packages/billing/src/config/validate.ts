@@ -112,6 +112,7 @@ const RESERVED_CANONICAL_FIELDS = new Set([
   "targetOfferKey",
   "effectiveAt",
   "prorationMode",
+  "discountCodes",
   "providerPaymentId",
   "paymentUrlEncrypted",
   "activeSubscriptionId",

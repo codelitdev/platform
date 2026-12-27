@@ -500,7 +500,10 @@ export class MemoryBillingStore implements BillingStore {
       .filter(
         (row) =>
           row.status === "creating" ||
-          (row.status === "pending" && row.lastError !== null),
+          (row.status === "pending" && row.lastError !== null) ||
+          (row.status === "pending" &&
+            row.effectiveAt === "immediately" &&
+            Boolean(row.providerPaymentId)),
       )
       .slice(0, limit);
   }

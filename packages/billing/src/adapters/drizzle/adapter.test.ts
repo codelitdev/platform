@@ -65,6 +65,7 @@ describe("drizzle adapter", () => {
       "0005_nebulous_arclight.sql",
       "0006_acoustic_iron_lad.sql",
       "0007_majestic_ronan.sql",
+      "0008_fuzzy_puck.sql",
     ]) {
       const sql = readFileSync(path.join(migrationDir, migration), "utf8");
       for (const statement of sql.split("--> statement-breakpoint")) {
@@ -189,6 +190,41 @@ describe("drizzle adapter", () => {
     await billing.runReconciliationBatch({ workerId: "rc-pg" });
     const [reconciled] = await db.select().from(billingSchema.billingSubscriptions);
     expect(reconciled?.lastReconciledAt).toBeInstanceOf(Date);
+
+    // A plan change keeps its discount codes, and one waiting on its payment
+    // is found as stuck work and fails with that payment.
+    fake.seedDiscount("COMP100", { amount: 5000 });
+    fake.controls.planChangePayment = "pending";
+    const changeToken = {
+      ...grant("plan_change", workspaceId, actor.id, now),
+      grantId: "grant_drizzle_plan_change",
+    };
+    authorization.issue(changeToken);
+    const change = await billing.startPlanChange({
+      grant: changeToken,
+      entity: workspace,
+      payer: actor,
+      offerKey: "business_month",
+      catalogRevision: 1,
+      effectiveAt: "immediately",
+      prorationMode: "prorated_immediately",
+      discountCodes: ["COMP100"],
+    });
+    await expect(store.findPlanChangeById(change.id)).resolves.toMatchObject({
+      status: "pending",
+      discountCodes: ["COMP100"],
+    });
+    const later = new Date(now.getTime() + 2 * 60 * 60 * 1000);
+    expect((await store.listStuckPlanChanges(later, 10)).map((row) => row.id)).toEqual([
+      change.id,
+    ]);
+    fake.settlePlanChangePayment(change.providerPaymentId!, "failed");
+    await expect(billing.settlePlanChange(workspaceId)).resolves.toMatchObject({
+      paymentStatus: "failed",
+      attempt: { status: "failed", lastError: "payment_failed" },
+    });
+    expect(await store.listStuckPlanChanges(later, 10)).toEqual([]);
+    expect((await billing.commercialState(workspaceId)).activePaidPlan).toBe("pro");
   });
 
   it("expires checkouts and purges retained secrets through drizzle", async () => {
@@ -206,6 +242,7 @@ describe("drizzle adapter", () => {
       "0005_nebulous_arclight.sql",
       "0006_acoustic_iron_lad.sql",
       "0007_majestic_ronan.sql",
+      "0008_fuzzy_puck.sql",
     ]) {
       const sql = readFileSync(path.join(migrationDir, migration), "utf8");
       for (const statement of sql.split("--> statement-breakpoint")) {

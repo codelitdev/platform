@@ -9,6 +9,10 @@ export type WorkflowErrorCode =
   | "plan_change_pending"
   | "plan_change_not_supported"
   | "same_offer"
+  | "plan_change_quote_changed"
+  | "plan_change_payment_in_progress"
+  | "plan_change_not_cancellable"
+  | "discount_invalid"
   | "invalid_return_url"
   | "invalid_trial_days"
   | "payer_mismatch"
@@ -30,6 +34,8 @@ export type ProviderErrorCode =
 export type WorkflowErrorDetails = {
   publicCatalog?: unknown;
   currentRevision?: number;
+  /** The provider's current quote, when a plan change's previewed amount changed. */
+  quote?: unknown;
 };
 
 export class BillingWorkflowError extends Error {
