@@ -1,5 +1,11 @@
 # @codelitdev/platform-conformance
 
+## 0.22.0
+
+### Patch Changes
+
+- @codelitdev/platform@0.22.0
+
 ## 0.21.0
 
 ### Patch Changes
