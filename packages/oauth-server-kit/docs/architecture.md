@@ -507,6 +507,7 @@ export interface CreateOAuthPagesRouterOptions {
     faviconUrl?: string;
     primaryColor?: string;
     captcha?: HostedLoginCaptcha;
+    signInErrorMessage?: (code: string) => string | undefined;
 }
 
 export type HostedLoginCaptcha = {
@@ -537,6 +538,10 @@ Hosted-page rules:
   `authBasePath`.
 - A social method calls Better Auth social sign-in using its configured
   `providerId`. The router does not store or receive provider credentials.
+- A social sign-in that fails or is cancelled returns to the page it started
+  on, which shows a message for Better Auth's `error` code. `/oauth/login`
+  keeps the signed authorization request, so another attempt resumes it.
+  `signInErrorMessage` can reword a code; `error_description` is never shown.
 - The router renders only the supplied methods; Google is not special-cased.
 - With `captcha`, the email form renders a Turnstile widget and sends its
   token in the `x-captcha-response` header on the send-code request. The
