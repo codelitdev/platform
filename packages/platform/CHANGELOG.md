@@ -1,5 +1,12 @@
 # @codelitdev/platform
 
+## 0.23.0
+
+### Patch Changes
+
+- 808f0ca: Refresh the disposable email domains list (11752 domains (+9, -0)).
+- @codelitdev/billing@0.23.0
+
 ## 0.22.0
 
 ### Patch Changes
