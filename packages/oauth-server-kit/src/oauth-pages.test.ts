@@ -234,6 +234,43 @@ describe("createOAuthPagesRouter", () => {
     );
   });
 
+  it("shows a legal notice for the configured links only", async () => {
+    const termsUrl = "https://example.com/terms?a=1&b=2";
+    const privacyUrl = "/privacy";
+    const terms =
+      '<a href="https://example.com/terms?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">Terms of Service</a>';
+    const privacy =
+      '<a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>';
+    const cases: [Partial<CreateOAuthPagesRouterOptions>, string | null][] = [
+      [
+        { termsUrl, privacyUrl },
+        `By continuing, you agree to our ${terms} and acknowledge our ${privacy}.`,
+      ],
+      [{ termsUrl }, `By continuing, you agree to our ${terms}.`],
+      [{ privacyUrl }, `By continuing, you acknowledge our ${privacy}.`],
+      [{}, null],
+    ];
+    for (const [overrides, notice] of cases) {
+      await withHttpServer(pagesApp(overrides), async (baseUrl) => {
+        for (const path of ["/login", "/oauth/login"]) {
+          const html = await (await fetch(`${baseUrl}${path}`)).text();
+          if (notice) expect(html).toContain(`<p class="legal">${notice}</p>`);
+          else expect(html).not.toContain("By continuing");
+        }
+        const consent = await (await fetch(`${baseUrl}/oauth/consent`)).text();
+        expect(consent).not.toContain("By continuing");
+      });
+    }
+  });
+
+  it("rejects unsafe legal links", () => {
+    for (const field of ["termsUrl", "privacyUrl"] as const) {
+      for (const url of ["", "javascript:alert(1)", "//evil.example", "terms"]) {
+        expect(() => pagesApp({ [field]: url })).toThrow(field);
+      }
+    }
+  });
+
   it("renders the Turnstile widget and sends its token with the code request", async () => {
     await withHttpServer(
       pagesApp({

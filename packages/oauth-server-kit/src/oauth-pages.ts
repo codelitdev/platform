@@ -23,6 +23,10 @@ export interface CreateOAuthPagesRouterOptions {
   /** Words a failed social sign-in for the login pages, from Better Auth's
    * `error` code. Return undefined to use the kit's own message. */
   signInErrorMessage?: (code: string) => string | undefined;
+  /** Terms of service and privacy policy pages. The sign-in pages also create
+   * accounts, so they show a notice linking to whichever of these are set. */
+  termsUrl?: string;
+  privacyUrl?: string;
 }
 
 type NormalizedOptions = Omit<
@@ -179,6 +183,8 @@ function normalizeOptions(options: CreateOAuthPagesRouterOptions): NormalizedOpt
     logoUrl: brandingUrl(options.logoUrl, "logoUrl"),
     faviconUrl: brandingUrl(options.faviconUrl, "faviconUrl"),
     primaryColor: brandingColor(options.primaryColor, "primaryColor"),
+    termsUrl: brandingUrl(options.termsUrl, "termsUrl"),
+    privacyUrl: brandingUrl(options.privacyUrl, "privacyUrl"),
   };
 }
 
@@ -189,6 +195,7 @@ h1{margin:0 0 24px;text-align:center;font-size:22px;font-weight:650}.sub{margin:
 form{margin:0}.field{margin-bottom:14px}label{display:block;margin-bottom:6px;font-size:12px;color:#52525b}input{width:100%;padding:11px 13px;border:1px solid #d4d4d8;border-radius:8px;background:#fff;color:#171717;font-size:16px}input:focus{outline:2px solid var(--brand-primary);outline-offset:1px;border-color:transparent}
 button{width:100%;margin-top:8px;padding:11px;border:1px solid #d4d4d8;border-radius:8px;background:#fafafa;color:#171717;font-size:14px;font-weight:550;cursor:pointer}button:focus-visible{outline:2px solid var(--brand-primary);outline-offset:2px}.primary{border-color:var(--brand-primary);background:var(--brand-primary);color:#fff}.secondary{color:#52525b;background:transparent}.social{display:inline-flex;align-items:center;justify-content:center;gap:10px;background:#fff;color:#1f1f1f;border-color:#dadce0;font-weight:500}.social:hover{background:#f7f8f8}.social svg{width:18px;height:18px;flex:0 0 18px}
 .captcha{margin-bottom:6px;min-height:65px}.divider{display:flex;align-items:center;gap:10px;margin:18px 0;color:#a1a1aa;font-size:12px}.divider:before,.divider:after{content:"";flex:1;height:1px;background:#e4e4e7}
+.legal{margin:18px 0 0;text-align:center;color:#52525b;font-size:13px;line-height:1.5}.legal a{color:inherit;text-decoration:underline}.legal a:focus-visible{outline:2px solid var(--brand-primary);outline-offset:2px}
 button:disabled{opacity:.55;cursor:not-allowed}.client{margin:20px 0;padding:14px;border:1px solid #e4e4e7;border-radius:9px;background:#fafafa}.client-name{font-weight:600;word-break:break-all}.scopes{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}.scope{padding:4px 7px;border:1px solid #e4e4e7;border-radius:6px;color:#52525b;font-size:12px}.actions{display:flex;gap:8px}.actions button{margin:0}
 @media (max-width:420px){body{padding:16px}.card{padding:24px 18px}}@media (max-width:359px){body{padding:10px}.card{padding:20px 0;border:0;box-shadow:none;background:transparent}}
 `;
@@ -236,6 +243,20 @@ function clearLegacyCookies(response: Response, names: readonly string[] | undef
   }
 }
 
+/** People agree to the terms but only acknowledge the privacy policy, which is
+ * a notice and not a request for consent. */
+function legalNotice(options: NormalizedOptions): string {
+  const link = (url: string, label: string) =>
+    `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  const parts = [
+    options.termsUrl && `agree to our ${link(options.termsUrl, "Terms of Service")}`,
+    options.privacyUrl &&
+      `acknowledge our ${link(options.privacyUrl, "Privacy Policy")}`,
+  ].filter(Boolean);
+  if (parts.length === 0) return "";
+  return `<p class="legal">By continuing, you ${parts.join(" and ")}.</p>`;
+}
+
 /** The message for a social sign-in that came back to the page with an `error`.
  * Only the code is used: anyone can write a link with an `error_description`. */
 function returnedError(code: unknown, options: NormalizedOptions): string {
@@ -272,7 +293,7 @@ function loginMarkup(options: NormalizedOptions, errorCode: unknown): string {
     : "";
   const social = socialMethods.map(socialButton).join("");
   const divider = email && social ? '<div class="divider">or</div>' : "";
-  return `${brandMark(options)}<h1>Sign in to ${escapeHtml(options.appName)}</h1><div class="error" id="error" role="alert"${error ? ' style="display:block"' : ""}>${escapeHtml(error)}</div>${email}${divider}${social}`;
+  return `${brandMark(options)}<h1>Sign in to ${escapeHtml(options.appName)}</h1><div class="error" id="error" role="alert"${error ? ' style="display:block"' : ""}>${escapeHtml(error)}</div>${email}${divider}${social}${legalNotice(options)}`;
 }
 
 function loginScript(options: NormalizedOptions, oauth: boolean, redirect?: string) {

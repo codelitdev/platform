@@ -508,6 +508,8 @@ export interface CreateOAuthPagesRouterOptions {
     primaryColor?: string;
     captcha?: HostedLoginCaptcha;
     signInErrorMessage?: (code: string) => string | undefined;
+    termsUrl?: string;
+    privacyUrl?: string;
 }
 
 export type HostedLoginCaptcha = {
@@ -547,6 +549,9 @@ Hosted-page rules:
   token in the `x-captcha-response` header on the send-code request. The
   router does not verify the token; the product verifies it with Better Auth's
   `captcha` plugin.
+- With `termsUrl` or `privacyUrl`, both sign-in pages show a "By continuing"
+  notice that links to the ones set. Its English wording is fixed, like the
+  rest of the page. Without either, there is no notice.
 - Unsupported or invalid configuration throws synchronously at router
   creation.
 

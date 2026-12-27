@@ -36,6 +36,8 @@ consume an exact published version.
 ```
 This replaces the default shadcn `:root`/`.dark` block — variable names match, so existing shadcn components need no code changes.
 
+It also sets text fields, selects, textareas and `contenteditable="true"` elements to 16px on touch devices (`pointer: coarse`), because iOS zooms the page when a smaller field gets focus. Apps don't need their own rule for this.
+
 2. Extend your Tailwind config:
 ```js
 // tailwind.config.js
