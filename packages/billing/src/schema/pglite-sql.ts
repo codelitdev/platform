@@ -187,6 +187,7 @@ CREATE TABLE billing_plan_change_attempts (
   target_offer_key text NOT NULL,
   effective_at text NOT NULL,
   proration_mode text NOT NULL,
+  discount_codes text[],
   provider_payment_id text,
   payment_url_encrypted text,
   status text NOT NULL DEFAULT 'creating',

@@ -44,6 +44,7 @@ export type WebhookInspectView = {
 
 export function createOperations(deps: OperationsDeps) {
   let decryptSequence = 0;
+  let settleSequence = 0;
 
   async function decryptReplay(
     context: OperatorContext,
@@ -111,6 +112,25 @@ export function createOperations(deps: OperationsDeps) {
       const sub = await deps.billing.store.findEntitlementSubscription(entityId);
       if (!sub) throw new BillingWorkflowError("subscription_required");
       await reconcileSubscription(context, sub.id);
+    },
+    /**
+     * Checks the entity's live plan change with the provider now: a failed
+     * payment ends it as `failed`, a succeeded one completes it, and one
+     * still in progress is left alone. Audited; never forces a state the
+     * provider doesn't report.
+     */
+    async settlePlanChange(context: OperatorContext, entityId: string) {
+      assertOperatorContext(context);
+      const live = await deps.billing.store.findLivePlanChange(entityId);
+      if (!live) return { attempt: null, paymentStatus: null };
+      await deps.billing.recordOperatorAudit(
+        context,
+        `operator:settle-plan-change:${live.id}:${context.actorId}:${deps.clock.now().getTime()}:${++settleSequence}`,
+        { status: live.status },
+        { requested: "settle_plan_change" },
+        { changeId: live.changeId },
+      );
+      return deps.billing.settlePlanChange(entityId);
     },
     async inspectWebhook(providerEventId: string): Promise<WebhookInspectView> {
       const row = await deps.billing.store.findWebhookByEventId(providerEventId);

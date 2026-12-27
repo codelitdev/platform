@@ -68,6 +68,7 @@ import {
 import type {
   BillingProductSnapshot,
   BillingProviderAdapter,
+  SubscriptionPlanChangeQuote,
 } from "../providers/contract.js";
 import { BillingProviderRegistry } from "../providers/registry.js";
 
@@ -1195,27 +1196,53 @@ export function createBilling(options: CreateBillingOptions) {
     return session;
   }
 
-  async function startPlanChange(input: {
-    grant: BillingActionGrant;
+  type PlanChangeRequest = {
     entity: BillableEntityRef;
     payer: PayerRef;
     offerKey: string;
     catalogRevision: number;
     effectiveAt: "immediately" | "next_billing_date";
     prorationMode: "prorated_immediately" | "do_not_bill";
-  }) {
-    if (options.mode === "oss") {
-      throw new BillingWorkflowError("unsupported_operation");
+    /**
+     * Discount codes for the new plan. Omitted or `null`: the provider's own
+     * carry-over rules apply. An array replaces the subscription's discounts.
+     */
+    discountCodes?: string[] | null;
+  };
+
+  /**
+   * Discount codes as sent to the provider: `null` when none were given,
+   * otherwise trimmed and de-duplicated. Rejects malformed codes.
+   */
+  function normalizeDiscountCodes(codes: string[] | null | undefined): string[] | null {
+    if (codes === undefined || codes === null) return null;
+    if (!Array.isArray(codes) || codes.length > 20) {
+      throw new BillingWorkflowError("discount_invalid");
     }
-    await consumeGrant(
-      input.grant,
-      "plan_change",
-      {
-        kind: input.entity.kind,
-        id: input.entity.id,
-      },
-      input.payer.id,
-    );
+    const normalized: string[] = [];
+    for (const raw of codes) {
+      const code = typeof raw === "string" ? raw.trim() : "";
+      if (!isBoundedOpaqueId(code)) throw new BillingWorkflowError("discount_invalid");
+      if (!normalized.includes(code)) normalized.push(code);
+    }
+    return normalized;
+  }
+
+  function sameDiscountCodes(
+    left: string[] | null | undefined,
+    right: string[] | null,
+  ) {
+    const a = left ?? null;
+    if (a === null || right === null) return a === right;
+    return a.length === right.length && a.every((code, index) => code === right[index]);
+  }
+
+  /**
+   * Checks that a plan change can be made and resolves the subscription,
+   * catalog target and adapter. Shared by preview and start, so they never
+   * disagree on what is allowed.
+   */
+  async function preparePlanChange(input: PlanChangeRequest) {
     const sub = await store.findEntitlementSubscription(input.entity.id);
     if (!sub) throw new BillingWorkflowError("subscription_required");
     if (sub.payerId !== input.payer.id) {
@@ -1273,6 +1300,10 @@ export function createBilling(options: CreateBillingOptions) {
     ) {
       throw new BillingWorkflowError("plan_change_not_supported");
     }
+    const discountCodes = normalizeDiscountCodes(input.discountCodes);
+    if (discountCodes !== null && !adapter.capabilities.planChangeDiscounts) {
+      throw new BillingWorkflowError("plan_change_not_supported");
+    }
     let providerProduct: BillingProductSnapshot;
     try {
       providerProduct = await callProvider(() =>
@@ -1297,6 +1328,86 @@ export function createBilling(options: CreateBillingOptions) {
         },
       });
     }
+    return { sub, catalog, target, adapter, discountCodes };
+  }
+
+  /**
+   * Asks the provider to price the change. A rejected request that carried
+   * discount codes is priced again without them: if that succeeds, the codes
+   * were the problem and the caller gets `discount_invalid`.
+   */
+  async function quotePlanChange(
+    prepared: Awaited<ReturnType<typeof preparePlanChange>>,
+    input: PlanChangeRequest,
+  ): Promise<SubscriptionPlanChangeQuote> {
+    const { adapter, sub, target, discountCodes } = prepared;
+    const preview = adapter.previewSubscriptionPlanChange?.bind(adapter);
+    if (!preview) throw new BillingWorkflowError("plan_change_not_supported");
+    const request = {
+      providerSubscriptionId: sub.providerSubscriptionId,
+      targetProviderProductId: target.price.providerProductId,
+      effectiveAt: input.effectiveAt,
+      prorationMode: input.prorationMode,
+      discountCodes,
+    };
+    try {
+      return await callProvider(() => preview(request));
+    } catch (error) {
+      if (!(error instanceof BillingProviderError) || error.code !== "invalid") {
+        throw new BillingWorkflowError("provider_unavailable", { retryable: true });
+      }
+      if (discountCodes !== null && discountCodes.length > 0) {
+        try {
+          await callProvider(() => preview({ ...request, discountCodes: null }));
+        } catch {
+          throw new BillingWorkflowError("provider_unavailable", { retryable: true });
+        }
+        throw new BillingWorkflowError("discount_invalid");
+      }
+      throw new BillingWorkflowError("plan_change_not_supported");
+    }
+  }
+
+  /**
+   * Prices a plan change without making it: what is due now, the new
+   * recurring price, and which discounts the subscription keeps. Changes
+   * nothing and consumes no grant; the product authorizes the caller.
+   */
+  async function previewPlanChange(
+    input: PlanChangeRequest,
+  ): Promise<SubscriptionPlanChangeQuote> {
+    if (options.mode === "oss") {
+      throw new BillingWorkflowError("unsupported_operation");
+    }
+    const prepared = await preparePlanChange(input);
+    return quotePlanChange(prepared, input);
+  }
+
+  async function startPlanChange(
+    input: PlanChangeRequest & {
+      grant: BillingActionGrant;
+      /**
+       * The amount due now that the payer was shown, from `previewPlanChange`.
+       * When given, the change is priced again first and refused with
+       * `plan_change_quote_changed` if the amount differs.
+       */
+      expectedAmountDueMinor?: number;
+    },
+  ) {
+    if (options.mode === "oss") {
+      throw new BillingWorkflowError("unsupported_operation");
+    }
+    await consumeGrant(
+      input.grant,
+      "plan_change",
+      {
+        kind: input.entity.kind,
+        id: input.entity.id,
+      },
+      input.payer.id,
+    );
+    const prepared = await preparePlanChange(input);
+    const { sub, catalog, target, adapter, discountCodes } = prepared;
     const livePlanChange = await store.findLivePlanChange(input.entity.id);
     if (livePlanChange) {
       if (
@@ -1305,11 +1416,26 @@ export function createBilling(options: CreateBillingOptions) {
         livePlanChange.targetOfferKey === input.offerKey &&
         livePlanChange.targetCatalogRevision === catalog.revision.revision &&
         livePlanChange.effectiveAt === input.effectiveAt &&
-        livePlanChange.prorationMode === input.prorationMode
+        livePlanChange.prorationMode === input.prorationMode &&
+        sameDiscountCodes(livePlanChange.discountCodes, discountCodes)
       ) {
         return livePlanChange;
       }
       throw new BillingWorkflowError("plan_change_pending");
+    }
+    if (input.expectedAmountDueMinor !== undefined) {
+      if (
+        !Number.isSafeInteger(input.expectedAmountDueMinor) ||
+        input.expectedAmountDueMinor < 0
+      ) {
+        throw new BillingWorkflowError("plan_change_quote_changed");
+      }
+      const quote = await quotePlanChange(prepared, input);
+      if (quote.amountDueNowMinor !== input.expectedAmountDueMinor) {
+        throw new BillingWorkflowError("plan_change_quote_changed", {
+          details: { quote },
+        });
+      }
     }
     let attempt: PlanChangeAttempt;
     try {
@@ -1337,6 +1463,7 @@ export function createBilling(options: CreateBillingOptions) {
           targetOfferKey: target.offerKey,
           effectiveAt: input.effectiveAt,
           prorationMode: input.prorationMode,
+          discountCodes,
           status: "creating",
           lastError: null,
         };
@@ -1363,6 +1490,7 @@ export function createBilling(options: CreateBillingOptions) {
           effectiveAt: input.effectiveAt,
           prorationMode: input.prorationMode,
           idempotencyKey: attempt.idempotencyKey,
+          discountCodes: attempt.discountCodes ?? null,
         }),
       );
       const paymentUrl =
@@ -1389,6 +1517,21 @@ export function createBilling(options: CreateBillingOptions) {
       await readBackSubscription(sub);
       return (await store.findPlanChangeById(pending.id)) ?? pending;
     } catch (error) {
+      // The provider refused the request itself (a 4xx such as a used-up
+      // discount code), so nothing changed there. Fail the attempt now
+      // instead of retrying a request that cannot succeed and leaving it
+      // blocking later changes.
+      if (error instanceof BillingProviderError && error.code === "invalid") {
+        await failPlanChange(attempt, "provider_invalid", {
+          kind: "user",
+          id: input.payer.id,
+        });
+        throw new BillingWorkflowError(
+          discountCodes !== null && discountCodes.length > 0
+            ? "discount_invalid"
+            : "plan_change_not_supported",
+        );
+      }
       await enqueueJob({
         provider: sub.provider,
         planChangeAttemptId: attempt.id,
@@ -1398,6 +1541,157 @@ export function createBilling(options: CreateBillingOptions) {
         retryable: true,
       });
     }
+  }
+
+  /** Ends a live plan change as `failed`. Returns false when it had already ended. */
+  async function failPlanChange(
+    attempt: PlanChangeAttempt,
+    reason: string,
+    actor: { kind: "user" | "system" | "operator"; id: string },
+  ): Promise<boolean> {
+    const failed = await store.withTransaction(async () => {
+      const latest = (await store.findPlanChangeById(attempt.id)) ?? attempt;
+      const previous = latest.status;
+      if (
+        !decidePlanChangeTransition(previous, "failed").allowed ||
+        previous === "failed"
+      ) {
+        return false;
+      }
+      latest.status = "failed";
+      latest.lastError = reason;
+      latest.completedAt = clock.now();
+      await store.savePlanChange(latest);
+      await requireAudit({
+        effectId: `plan_change:${latest.id}:failed`,
+        actor,
+        previous: { status: previous },
+        next: { status: "failed", reason },
+        correlationIds: { changeId: latest.changeId },
+      });
+      return true;
+    });
+    if (failed) {
+      telemetry.event("plan_change.failed", { provider: attempt.provider, reason });
+    }
+    return failed;
+  }
+
+  /**
+   * Settles a pending immediate plan change from its payment: a failed
+   * payment fails the change (the provider kept the old plan), a succeeded
+   * one re-reads the subscription so the projection completes it, and a
+   * payment still in progress only marks the attempt as checked. Returns the
+   * payment's status, or `null` when the attempt is not waiting on one.
+   */
+  async function settlePlanChangePayment(attempt: PlanChangeAttempt) {
+    if (
+      attempt.status !== "pending" ||
+      attempt.effectiveAt !== "immediately" ||
+      !attempt.providerPaymentId
+    ) {
+      return null;
+    }
+    const adapter = provider(attempt.provider);
+    const retrieve = adapter.retrievePlanChangePayment?.bind(adapter);
+    if (!retrieve) return null;
+    const sub = await store.findSubscriptionById(attempt.subscriptionId);
+    if (!sub) throw new BillingWorkflowError("operation_quarantined");
+    const status = await callProvider(() => retrieve(attempt.providerPaymentId!));
+    if (status === "failed") {
+      await failPlanChange(attempt, "payment_failed", {
+        kind: "system",
+        id: "billing",
+      });
+      return status;
+    }
+    if (status === "succeeded") await readBackSubscription(sub);
+    const latest = await store.findPlanChangeById(attempt.id);
+    // Still pending: touch it, so stuck-work discovery checks again only
+    // after the stale interval instead of on every batch.
+    if (latest?.status === "pending") await store.savePlanChange(latest);
+    return status;
+  }
+
+  /**
+   * Checks the entity's live plan change with the provider now, as
+   * reconciliation would: a failed payment fails it, a succeeded one
+   * completes it. For operators and webhook follow-up; no grant.
+   */
+  async function settlePlanChange(entityId: string): Promise<{
+    attempt: PlanChangeAttempt | null;
+    paymentStatus: "pending" | "succeeded" | "failed" | null;
+  }> {
+    const live = await store.findLivePlanChange(entityId);
+    if (!live) return { attempt: null, paymentStatus: null };
+    const paymentStatus = await settlePlanChangePayment(live);
+    return {
+      attempt: (await store.findPlanChangeById(live.id)) ?? live,
+      paymentStatus,
+    };
+  }
+
+  /**
+   * Cancels the payer's live plan change. A change scheduled for the next
+   * billing date is cancelled with the provider. An immediate change can't be
+   * called back once its payment is under way: it ends here only if that
+   * payment already failed, and otherwise refuses with
+   * `plan_change_payment_in_progress` (or `plan_change_not_cancellable` once
+   * paid).
+   */
+  async function cancelPlanChange(input: {
+    grant: BillingActionGrant;
+    entity: BillableEntityRef;
+    payer: PayerRef;
+  }): Promise<PlanChangeAttempt> {
+    if (options.mode === "oss") {
+      throw new BillingWorkflowError("unsupported_operation");
+    }
+    await consumeGrant(
+      input.grant,
+      "plan_change",
+      { kind: input.entity.kind, id: input.entity.id },
+      input.payer.id,
+    );
+    const live = await store.findLivePlanChange(input.entity.id);
+    if (live?.status !== "pending") {
+      throw new BillingWorkflowError("plan_change_not_cancellable");
+    }
+    if (live.payerId !== input.payer.id) {
+      throw new BillingWorkflowError("payer_mismatch");
+    }
+    const actor = { kind: "user" as const, id: input.payer.id };
+    if (live.effectiveAt === "next_billing_date") {
+      const adapter = provider(live.provider);
+      const cancelScheduled = adapter.cancelScheduledPlanChange?.bind(adapter);
+      if (!cancelScheduled) throw new BillingWorkflowError("plan_change_not_supported");
+      const sub = await store.findSubscriptionById(live.subscriptionId);
+      if (!sub) throw new BillingWorkflowError("operation_quarantined");
+      try {
+        await callProvider(() => cancelScheduled(sub.providerSubscriptionId));
+      } catch (error) {
+        if (error instanceof BillingProviderError && error.code === "invalid") {
+          throw new BillingWorkflowError("plan_change_not_cancellable");
+        }
+        throw new BillingWorkflowError("provider_unavailable", { retryable: true });
+      }
+      await failPlanChange(live, "plan_change_cancelled", actor);
+      return (await store.findPlanChangeById(live.id)) ?? live;
+    }
+    let status: Awaited<ReturnType<typeof settlePlanChangePayment>>;
+    try {
+      status = await settlePlanChangePayment(live);
+    } catch (error) {
+      if (error instanceof BillingWorkflowError) throw error;
+      throw new BillingWorkflowError("provider_unavailable", { retryable: true });
+    }
+    if (status === "failed") {
+      return (await store.findPlanChangeById(live.id)) ?? live;
+    }
+    if (status === "pending") {
+      throw new BillingWorkflowError("plan_change_payment_in_progress");
+    }
+    throw new BillingWorkflowError("plan_change_not_cancellable");
   }
 
   async function cancel(input: {
@@ -1943,10 +2237,24 @@ export function createBilling(options: CreateBillingOptions) {
       const snapshot = await callProvider(() =>
         adapter.retrieveSubscription(record.subscriptionId!),
       );
-      await projectSnapshot(snapshot, {
+      const projected = await projectSnapshot(snapshot, {
         checkoutAttemptId:
           record.checkoutAttemptId ?? snapshot.metadata.checkoutAttemptId ?? undefined,
       });
+      // A plan change waiting on its payment settles as soon as an event
+      // for its subscription arrives (such as the payment failing), instead
+      // of waiting for stuck-work discovery.
+      const entityId = projected?.subscription?.billableEntityId;
+      if (entityId) {
+        const live = await store.findLivePlanChange(entityId);
+        if (live?.status === "pending" && live.providerPaymentId) {
+          try {
+            await settlePlanChangePayment(live);
+          } catch {
+            await enqueueJob({ provider: live.provider, planChangeAttemptId: live.id });
+          }
+        }
+      }
       record.status = "processed";
       record.processedAt = clock.now();
       await store.saveWebhookIfOwned(record, workerId);
@@ -2410,6 +2718,12 @@ export function createBilling(options: CreateBillingOptions) {
       if (target.provider !== attempt.provider) {
         throw new BillingWorkflowError("operation_quarantined");
       }
+      if (
+        attempt.status === "pending" &&
+        (await settlePlanChangePayment(attempt)) !== null
+      ) {
+        return;
+      }
       if (adapter.capabilities.mutationRecovery.planChange === "unsupported") {
         throw new BillingWorkflowError("operation_quarantined");
       }
@@ -2420,6 +2734,7 @@ export function createBilling(options: CreateBillingOptions) {
           effectiveAt: attempt.effectiveAt,
           prorationMode: attempt.prorationMode,
           idempotencyKey: attempt.idempotencyKey,
+          discountCodes: attempt.discountCodes ?? null,
         }),
       );
       const encryptedPaymentUrl =
@@ -2945,7 +3260,10 @@ export function createBilling(options: CreateBillingOptions) {
     store,
     startCheckout,
     startPortal,
+    previewPlanChange,
     startPlanChange,
+    cancelPlanChange,
+    settlePlanChange,
     cancel,
     resumeCancellation,
     ingestWebhook,

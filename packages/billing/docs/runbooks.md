@@ -48,6 +48,7 @@ Multi-instance safety comes from database claims. Never hold an application tran
 2. `runDeadlineBatch` expires open/creating checkouts past `expiresAt` and clears checkout URLs.
 3. `runReconciliationBatch` resumes `creating` attempts with the original idempotency key and stored payer email.
 4. Do not delete the attempt. Abandon only through an audited operator path once the provider session is known terminal.
+5. A plan change `pending` on its payment settles from the provider's payment status. To check it now, run `createOperations().settlePlanChange(context, entityId)`: a failed payment marks it `failed`, a succeeded one completes it, and one still in progress is left alone. Never mark it failed by hand while the payment can still succeed: the provider would then apply the change with no live attempt, and the subscription's webhooks would be quarantined.
 
 ## Remote success with failed local persistence
 

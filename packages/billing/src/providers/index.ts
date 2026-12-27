@@ -9,10 +9,14 @@ export type {
   DodoBillingProviderOptions,
   LemonSqueezyBillingProviderOptions,
   MutationRecovery,
+  PlanChangePaymentStatus,
   PortalSession,
   ProviderCapabilities,
   RawWebhookRequest,
+  SubscriptionDiscount,
   SubscriptionPlanChangeInput,
+  SubscriptionPlanChangePreviewInput,
+  SubscriptionPlanChangeQuote,
   SubscriptionPlanChangeResult,
 } from "./contract.js";
 export {

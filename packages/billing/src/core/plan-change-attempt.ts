@@ -33,6 +33,12 @@ export type PlanChangeAttempt = {
   targetOfferKey: string;
   effectiveAt: "immediately" | "next_billing_date";
   prorationMode: "prorated_immediately" | "do_not_bill";
+  /**
+   * Discount codes sent with the change. `null` sends none, so the provider's
+   * own carry-over rules apply; an array replaces the subscription's
+   * discounts, and an empty one removes them.
+   */
+  discountCodes?: string[] | null;
   status: PlanChangeAttemptStatus;
   lastError: string | null;
   providerPaymentId?: string | null;
