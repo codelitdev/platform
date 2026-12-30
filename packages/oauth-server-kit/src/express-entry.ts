@@ -11,6 +11,9 @@ export {
 export {
   type CreateOAuthPagesRouterOptions,
   createOAuthPagesRouter,
+  type HostedConsentAuth,
+  type HostedConsentOptions,
+  type HostedConsentProblem,
   type HostedLoginCaptcha,
   type HostedLoginMethod,
 } from "./oauth-pages";

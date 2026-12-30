@@ -400,6 +400,37 @@ createOAuthPagesRouter({
 });
 ```
 
+### Consent page account
+
+Pass your Better Auth instance as `consent.auth` so the consent page shows who
+is signed in, with a link to use a different account, and the app's name
+instead of its client ID. Use `accountProblem` when an account can't use your
+API yet, so people find out before they connect an app:
+
+```ts
+createOAuthPagesRouter({
+    // ...
+    consent: {
+        auth,
+        accountProblem: async ({ id }) =>
+            (await hasWorkspace(id))
+                ? undefined
+                : {
+                      message: "This account isn't in any workspace.",
+                      link: {
+                          label: "Create a workspace",
+                          url: "https://app.example.com/",
+                      },
+                  },
+    },
+});
+```
+
+The page then shows the message in place of Allow. This is not an access check:
+an app that was allowed before can skip the page, so the API must still verify
+every request. An error thrown by `accountProblem` goes to Express's error
+handler.
+
 An individual product can later add Better Auth's SSO plugin for enterprise
 OIDC or SAML. That product remains responsible for account provisioning and
 authorization. There is no shared CodeLit session, issuer, user table, or

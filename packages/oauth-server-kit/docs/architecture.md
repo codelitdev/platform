@@ -510,6 +510,7 @@ export interface CreateOAuthPagesRouterOptions {
     signInErrorMessage?: (code: string) => string | undefined;
     termsUrl?: string;
     privacyUrl?: string;
+    consent?: HostedConsentOptions;
 }
 
 export type HostedLoginCaptcha = {
@@ -552,6 +553,11 @@ Hosted-page rules:
 - With `termsUrl` or `privacyUrl`, both sign-in pages show a "By continuing"
   notice that links to the ones set. Its English wording is fixed, like the
   rest of the page. Without either, there is no notice.
+- With `consent`, the consent page shows the signed-in email with a link to use
+  a different account, the app's registered name, and the host it returns to
+  (an app picks its own name, so the host shows who is asking). A signed-out
+  person is sent to `/oauth/login` with the same request. `accountProblem` can
+  replace Allow with a message; it only informs, and is never the access check.
 - Unsupported or invalid configuration throws synchronously at router
   creation.
 
@@ -674,7 +680,7 @@ The exact exports are:
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | package root   | `AuthenticatedIdentity`, `AuthenticationResult`, `OAuthResourceClient`, `VerifyOAuthAccessTokenOptions`, `verifyOAuthAccessToken`                                                        |
 | `/better-auth` | `BetterAuthSession`, `BetterAuthSessionApi`, `ResolveBetterAuthSessionOptions`, `resolveBetterAuthSession`, `CreateOAuthProviderOptionsInput`, `createOAuthProviderOptions`              |
-| `/express`     | `HostedLoginMethod`, `HostedLoginCaptcha`, `CreateOAuthPagesRouterOptions`, `createOAuthPagesRouter`, `CreateOAuthBearerMiddlewareOptions`, `createOAuthBearerMiddleware`, Express `Request.auth` augmentation |
+| `/express`     | `HostedLoginMethod`, `HostedLoginCaptcha`, `HostedConsentAuth`, `HostedConsentOptions`, `HostedConsentProblem`, `CreateOAuthPagesRouterOptions`, `createOAuthPagesRouter`, `CreateOAuthBearerMiddlewareOptions`, `createOAuthBearerMiddleware`, Express `Request.auth` augmentation |
 | `/mcp`         | `BetterAuthMetadataApi`, `CreateMcpOAuthDiscoveryRoutesOptions`, `createMcpOAuthDiscoveryRoutes`                                                                                         |
 
 There is no default export. The root does not import Express or Drizzle.

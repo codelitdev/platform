@@ -1,4 +1,6 @@
-import { type Response, Router } from "express";
+import type { IncomingHttpHeaders } from "node:http";
+import { type Request, type Response, Router } from "express";
+import type { BetterAuthSessionApi } from "./better-auth";
 
 export type HostedLoginMethod =
   | { type: "email-otp"; label?: string }
@@ -8,6 +10,35 @@ export type HostedLoginMethod =
  * page sends its token in the `x-captcha-response` header, which Better
  * Auth's `captcha` plugin verifies with the provider's secret key. */
 export type HostedLoginCaptcha = { provider: "cloudflare-turnstile"; siteKey: string };
+
+/** The parts of the product's Better Auth instance the consent page reads. */
+export interface HostedConsentAuth extends BetterAuthSessionApi {
+  api: BetterAuthSessionApi["api"] & {
+    /** From the OAuth provider plugin. */
+    getOAuthClientPublic(input: {
+      headers: Headers;
+      query: { client_id: string };
+    }): Promise<{ client_name?: string | null }>;
+  };
+}
+
+/** Why the signed-in account can't connect an app, and where to fix it. */
+export type HostedConsentProblem = {
+  message: string;
+  link?: { label: string; url: string };
+};
+
+export interface HostedConsentOptions {
+  auth: HostedConsentAuth;
+  /** Return a problem to show it in place of the Allow button, for example for
+   * an account without a workspace. This only informs the person: the API must
+   * still check every request, since an app that was allowed before can skip
+   * the consent page. */
+  accountProblem?: (account: {
+    id: string;
+    email: string;
+  }) => Promise<HostedConsentProblem | undefined>;
+}
 
 export interface CreateOAuthPagesRouterOptions {
   appName: string;
@@ -27,6 +58,9 @@ export interface CreateOAuthPagesRouterOptions {
    * accounts, so they show a notice linking to whichever of these are set. */
   termsUrl?: string;
   privacyUrl?: string;
+  /** Lets the consent page show the signed-in account, with a way to change it,
+   * and the app's name. Without it the page shows only the client ID. */
+  consent?: HostedConsentOptions;
 }
 
 type NormalizedOptions = Omit<
@@ -197,6 +231,7 @@ button{width:100%;margin-top:8px;padding:11px;border:1px solid #d4d4d8;border-ra
 .captcha{margin-bottom:6px;min-height:65px}.divider{display:flex;align-items:center;gap:10px;margin:18px 0;color:#a1a1aa;font-size:12px}.divider:before,.divider:after{content:"";flex:1;height:1px;background:#e4e4e7}
 .legal{margin:18px 0 0;text-align:center;color:#52525b;font-size:13px;line-height:1.5}.legal a{color:inherit;text-decoration:underline}.legal a:focus-visible{outline:2px solid var(--brand-primary);outline-offset:2px}
 button:disabled{opacity:.55;cursor:not-allowed}.client{margin:20px 0;padding:14px;border:1px solid #e4e4e7;border-radius:9px;background:#fafafa}.client-name{font-weight:600;word-break:break-all}.scopes{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}.scope{padding:4px 7px;border:1px solid #e4e4e7;border-radius:6px;color:#52525b;font-size:12px}.actions{display:flex;gap:8px}.actions button{margin:0}
+.client-host{margin-top:4px;color:#52525b;font-size:13px;word-break:break-all}.account{margin:0 0 20px;text-align:center;color:#52525b;font-size:13px;line-height:1.6}.account strong{color:#171717;word-break:break-all}.account a,.problem a{color:inherit;text-decoration:underline}.account a:focus-visible,.problem a:focus-visible{outline:2px solid var(--brand-primary);outline-offset:2px}.problem{margin-bottom:16px;padding:12px 14px;border-radius:8px;background:#fffbeb;color:#78350f;font-size:14px;line-height:1.5}.problem p{margin:0}.problem p+p{margin-top:6px}
 @media (max-width:420px){body{padding:16px}.card{padding:24px 18px}}@media (max-width:359px){body{padding:10px}.card{padding:20px 0;border:0;box-shadow:none;background:transparent}}
 `;
 
@@ -325,6 +360,66 @@ function allowedRedirect(requested: unknown, options: NormalizedOptions): string
   }
 }
 
+function webHeaders(source: IncomingHttpHeaders): Headers {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(source)) {
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item !== undefined) headers.append(name, item);
+    }
+  }
+  return headers;
+}
+
+/** Where the app gets its answer. An app picks its own name, so this shows who
+ * is really asking. */
+function redirectHost(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const url = new URL(value);
+    return url.host || url.protocol.replace(/:$/, "");
+  } catch {
+    return undefined;
+  }
+}
+
+type ConsentView = {
+  account?: { email: string; changeUrl: string };
+  clientName?: string;
+  problem?: HostedConsentProblem;
+};
+
+function consentMarkup(
+  options: NormalizedOptions,
+  query: Request["query"],
+  view: ConsentView,
+): string {
+  const clientId =
+    typeof query.client_id === "string" ? query.client_id : "OAuth client";
+  const scope = typeof query.scope === "string" ? query.scope : "";
+  const badges = scope
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((item) => `<span class="scope">${escapeHtml(item)}</span>`)
+    .join("");
+  const account = view.account
+    ? `<p class="account">Signed in as <strong>${escapeHtml(view.account.email)}</strong><br><a href="${escapeHtml(view.account.changeUrl)}">Use a different account</a></p>`
+    : "";
+  const host = view.clientName ? redirectHost(query.redirect_uri) : undefined;
+  const client = `<div class="client"><div class="client-name">${escapeHtml(view.clientName ?? clientId)}</div>${host ? `<div class="client-host">Returns to ${escapeHtml(host)}</div>` : ""}${badges ? `<div class="scopes">${badges}</div>` : ""}</div>`;
+  const link = view.problem?.link;
+  const problem = view.problem
+    ? `<div class="problem" role="alert"><p>${escapeHtml(view.problem.message)}</p>${link ? `<p><a href="${escapeHtml(brandingUrl(link.url, "accountProblem link")!)}">${escapeHtml(link.label)}</a></p>` : ""}</div>`
+    : "";
+  const allow = view.problem
+    ? ""
+    : '<button class="primary" id="allow" type="button">Allow</button>';
+  return `${brandMark(options)}<h1>Authorize ${escapeHtml(options.appName)} access</h1><p class="sub">Review the client and requested scopes.</p>${account}<div class="error" id="error" role="alert"></div>${client}${problem}<div class="actions">${allow}<button id="deny" type="button">${view.problem ? "Cancel" : "Deny"}</button></div>`;
+}
+
+function consentScript(options: NormalizedOptions): string {
+  return `<script>(function(){var authBasePath=${scriptLiteral(options.authBasePath)},oauthQuery=location.search.slice(1),errorEl=document.getElementById("error"),allow=document.getElementById("allow"),deny=document.getElementById("deny"),buttons=allow?[allow,deny]:[deny];async function decide(accept){buttons.forEach(function(button){button.disabled=true});errorEl.style.display="none";try{var response=await fetch(authBasePath+"/oauth2/consent",{method:"POST",headers:{"content-type":"application/json",accept:"application/json"},body:JSON.stringify({accept:accept,oauth_query:oauthQuery})});var data={};try{data=await response.json()}catch{}var target=data.url||data.redirect_uri;if(!response.ok||!target)throw new Error();location.assign(target)}catch{errorEl.textContent="Could not complete authorization.";errorEl.style.display="block";buttons.forEach(function(button){button.disabled=false})}}if(allow)allow.addEventListener("click",function(){decide(true)});deny.addEventListener("click",function(){decide(false)})})();</script>`;
+}
+
 export function createOAuthPagesRouter(
   rawOptions: CreateOAuthPagesRouterOptions,
 ): Router {
@@ -361,21 +456,50 @@ export function createOAuthPagesRouter(
       );
   });
 
-  router.get("/oauth/consent", (request, response) => {
-    frameProtection(response);
-    const clientId =
-      typeof request.query.client_id === "string"
-        ? request.query.client_id
-        : "OAuth client";
-    const scope = typeof request.query.scope === "string" ? request.query.scope : "";
-    const scopes = scope.split(/\s+/).filter(Boolean);
-    const badges = scopes
-      .map((item) => `<span class="scope">${escapeHtml(item)}</span>`)
-      .join("");
-    const body = `${brandMark(options)}<h1>Authorize ${escapeHtml(options.appName)} access</h1><p class="sub">Review the client and requested scopes.</p><div class="error" id="error"></div><div class="client"><div class="client-name">${escapeHtml(clientId)}</div>${badges ? `<div class="scopes">${badges}</div>` : ""}</div><div class="actions"><button class="primary" id="allow" type="button">Allow</button><button id="deny" type="button">Deny</button></div><script>(function(){var authBasePath=${scriptLiteral(options.authBasePath)},oauthQuery=location.search.slice(1),errorEl=document.getElementById("error"),buttons=[document.getElementById("allow"),document.getElementById("deny")];async function decide(accept){buttons.forEach(function(button){button.disabled=true});errorEl.style.display="none";try{var response=await fetch(authBasePath+"/oauth2/consent",{method:"POST",headers:{"content-type":"application/json",accept:"application/json"},body:JSON.stringify({accept:accept,oauth_query:oauthQuery})});var data={};try{data=await response.json()}catch{}var target=data.url||data.redirect_uri;if(!response.ok||!target)throw new Error();location.assign(target)}catch{errorEl.textContent="Could not complete authorization.";errorEl.style.display="block";buttons.forEach(function(button){button.disabled=false})}}buttons[0].addEventListener("click",function(){decide(true)});buttons[1].addEventListener("click",function(){decide(false)})})();</script>`;
-    response
-      .type("html")
-      .send(page(`Authorize ${options.appName} access`, body, options));
+  router.get("/oauth/consent", async (request, response, next) => {
+    try {
+      frameProtection(response);
+      const view: ConsentView = {};
+      if (options.consent) {
+        const { auth, accountProblem } = options.consent;
+        // The page names an account, so no cache may keep it.
+        response.setHeader("Cache-Control", "no-store");
+        const headers = webHeaders(request.headers);
+        const session = await auth.api.getSession({ headers });
+        // The login page takes this page's query as it is: both are signed the
+        // same way, and signing in resumes the authorization request.
+        const search = new URL(request.originalUrl, "http://localhost").search;
+        const loginUrl = `${request.baseUrl}/oauth/login${search}`;
+        if (!session) {
+          response.redirect(302, loginUrl);
+          return;
+        }
+        const { id, email } = session.user;
+        view.account = { email, changeUrl: loginUrl };
+        view.problem = await accountProblem?.({ id, email });
+        if (typeof request.query.client_id === "string") {
+          // An unknown client keeps its ID; the provider refuses it on Allow.
+          const client = await auth.api
+            .getOAuthClientPublic({
+              headers,
+              query: { client_id: request.query.client_id },
+            })
+            .catch(() => undefined);
+          view.clientName = client?.client_name?.trim() || undefined;
+        }
+      }
+      response
+        .type("html")
+        .send(
+          page(
+            `Authorize ${options.appName} access`,
+            consentMarkup(options, request.query, view) + consentScript(options),
+            options,
+          ),
+        );
+    } catch (error) {
+      next(error);
+    }
   });
 
   return router;
