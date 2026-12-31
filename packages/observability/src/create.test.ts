@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "bun:test";
+import { captureLevelFor } from "./capture-level.js";
 import {
   type CaptureClient,
   createObservability,
@@ -510,5 +511,216 @@ describe("createObservability", () => {
     expect(event!.properties.$process_person_profile).toBe(false);
     expect(event!.properties.$set).toBeUndefined();
     expect(event!.properties.$groups).toEqual({ school: "sch_1" });
+  });
+
+  type Sent = {
+    error: Error;
+    distinctId: string;
+    properties: Record<string, unknown>;
+  };
+
+  function setup(options: Partial<Parameters<typeof createObservability>[0]> = {}) {
+    const client = fakeClient();
+    const obs = createObservability({
+      serviceName: "reference-api",
+      environment: "test",
+      posthog: { apiKey: "phc_test", client },
+      contextPolicy: {
+        propertyAllowlist: new Set(["team_id", "step"]),
+        identifierKeys: new Set(["team_id"]),
+      },
+      ...options,
+    });
+    return { client, obs, exceptions: client.exceptions as Sent[] };
+  }
+
+  it("attaches the surrounding context, across async work and errors", async () => {
+    const { client, obs, exceptions } = setup();
+    await obs.runWithContext(
+      { subjectId: "user_1", groups: { team: "team_1" } },
+      async () => {
+        await Promise.resolve();
+        await obs.runWithContext({ properties: { team_id: "team_1" } }, async () => {
+          await Promise.resolve();
+          obs.captureEvent({
+            event: "saved",
+            source: "api",
+            properties: { step: "a" },
+          });
+          obs.expressErrorHandler(
+            new Error("boom"),
+            {} as never,
+            {} as never,
+            () => {},
+          );
+          obs.captureEvent({ event: "other", source: "api", subjectId: "user_2" });
+        });
+      },
+    );
+    const [saved, other] = client.events as Sent[];
+    expect(saved!.distinctId).toBe("user_1");
+    expect(saved!.properties).toMatchObject({
+      team_id: "team_1",
+      step: "a",
+      $groups: { team: "team_1" },
+    });
+    expect(other!.distinctId).toBe("user_2");
+    expect(exceptions[0]!.distinctId).toBe("user_1");
+    expect(exceptions[0]!.properties).toMatchObject({
+      team_id: "team_1",
+      $groups: { team: "team_1" },
+    });
+    obs.captureEvent({ event: "outside", source: "api" });
+    expect((client.events as Sent[])[2]!.distinctId).toBe("system");
+  });
+
+  it("sends the cause of a wrapped error, without the query's values", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+    const previousFetch = globalThis.fetch;
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    try {
+      const { obs } = setup({ posthog: { apiKey: "phc_test" } });
+      const error = new Error(
+        "Failed query: insert into contacts values ($1)\nparams: Ada Lovelace,\nLondon",
+        {
+          cause: Object.assign(new Error('relation "contacts" does not exist'), {
+            code: "42P01",
+          }),
+        },
+      );
+      obs.captureException({ error, source: "api" });
+      await obs.shutdown(500);
+      const [, request] = (
+        fetchMock.mock.calls as unknown as Array<[string, RequestInit]>
+      )[0]!;
+      const body = String(request.body);
+      expect(body).not.toContain("Lovelace");
+      expect(body).not.toContain("London");
+      const { properties } = JSON.parse(body).batch[0];
+      expect(properties.error_code).toBe("42P01");
+      expect(properties.error_stack_top).toStartWith("at ");
+      expect(
+        properties.$exception_list.map((entry: { value: string }) => entry.value),
+      ).toEqual([
+        "Failed query: insert into contacts values ($1)",
+        'relation "contacts" does not exist',
+      ]);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+
+  it("survives an error that is its own cause", () => {
+    const { obs, exceptions } = setup();
+    const error = new Error("loop");
+    error.cause = error;
+    obs.captureException({ error, source: "api" });
+    expect(exceptions).toHaveLength(1);
+  });
+
+  it("keeps long file and function names in a stack", () => {
+    const { obs, exceptions } = setup();
+    const error = new Error("token abcdefghijklmnopqrstuvwxyz0123");
+    error.stack = `Error: token abcdefghijklmnopqrstuvwxyz0123
+    at enrollContactsInOngoingSequence (/app/src/process-ongoing-sequences.ts:1:2)`;
+    obs.captureException({ error, source: "worker" });
+    expect(exceptions[0]!.error.stack).toBe(`Error: token [redacted-token]
+    at enrollContactsInOngoingSequence (/app/src/process-ongoing-sequences.ts:1:2)`);
+  });
+
+  it("caps one repeated error per day and counts what it held back", () => {
+    let now = new Date("2026-03-01T00:00:00.000Z");
+    const { obs, exceptions } = setup({
+      clock: { now: () => now },
+      errorsPerDay: 2,
+    });
+    const error = new Error("boom");
+    const at = (time: string, subjectId: string) => {
+      now = new Date(time);
+      obs.captureException({ error, source: "worker", subjectId });
+    };
+    at("2026-03-01T00:00:00.000Z", "user_1");
+    at("2026-03-01T00:00:01.000Z", "user_1"); // same minute, same account
+    at("2026-03-01T00:00:02.000Z", "user_2"); // another account still counts
+    at("2026-03-01T01:00:00.000Z", "user_1"); // over the daily cap
+    expect(exceptions.map((sent) => sent.distinctId)).toEqual(["user_1", "user_2"]);
+    expect(exceptions[1]!.properties.skipped_count).toBe(1);
+    at("2026-03-02T00:00:00.000Z", "user_1");
+    expect(exceptions).toHaveLength(3);
+    expect(exceptions[2]!.properties.skipped_count).toBe(1);
+  });
+
+  it("sends errors only, or nothing, when told to", () => {
+    const errorsOnly = setup({ capture: "errors" });
+    const none = setup({ capture: "none" });
+    for (const { obs } of [errorsOnly, none]) {
+      obs.captureEvent({ event: "x", source: "s" });
+      obs.identifyGroup({ groupType: "team", groupKey: "t", source: "s" });
+      obs.captureToolCall({ server: "s", tool: "t", ok: true, durationMs: 1 });
+      obs.captureException({ error: new Error("boom"), source: "s" });
+    }
+    expect(errorsOnly.client.events).toHaveLength(0);
+    expect(errorsOnly.exceptions).toHaveLength(1);
+    expect(none.exceptions).toHaveLength(0);
+    expect(none.obs.enabled).toBe(false);
+  });
+
+  it("picks the capture level from the environment", () => {
+    expect(captureLevelFor("production")).toBe("all");
+    expect(captureLevelFor("qa")).toBe("errors");
+    expect(captureLevelFor("unknown")).toBe("errors");
+    for (const name of ["development", "local", "test"]) {
+      expect(captureLevelFor(name)).toBe("none");
+    }
+  });
+
+  it("records tool calls up to a daily cap", () => {
+    const { client, obs } = setup({ toolCallsPerDay: 2 });
+    for (let i = 0; i < 3; i++) {
+      obs.captureToolCall({
+        server: "sendlit",
+        tool: "create_contact",
+        ok: false,
+        errorCode: "validation_failed",
+        durationMs: 12.6,
+        subjectId: "user_1",
+        groups: { team: "team_1" },
+        properties: { team_id: "team_1", args: "never sent" },
+      });
+    }
+    expect(client.events).toHaveLength(2);
+    const [event] = client.events as Array<{ event: string } & Sent>;
+    expect(event!.event).toBe("$mcp_tool_call");
+    expect(event!.distinctId).toBe("user_1");
+    expect(event!.properties).toMatchObject({
+      $mcp_source: "posthog_mcp_analytics",
+      $mcp_server_name: "sendlit",
+      $mcp_tool_name: "create_contact",
+      $mcp_is_error: true,
+      $mcp_error_type: "validation_failed",
+      $mcp_duration_ms: 13,
+      team_id: "team_1",
+      $groups: { team: "team_1" },
+    });
+    expect(event!.properties.$session_id).toMatch(/^ses_[0-9a-f]{32}$/);
+    expect(event!.properties.args).toBeUndefined();
+  });
+
+  it("masks emails and drops email subjects in shipped logs", () => {
+    const record = otlpLogRecord(
+      JSON.stringify({
+        level: 30,
+        time: 1,
+        msg: "Mail sent to ada@example.com",
+        to: "ada@example.com",
+        subject: "Private",
+        detail: { recipient: "ada@example.com" },
+        teamId: "01a15eb2-1861-7bbe-9b50-6a8f0bf0ef6e",
+      }),
+    );
+    const json = JSON.stringify(record);
+    expect(json).not.toContain("ada@example.com");
+    expect(json).not.toContain("Private");
+    expect(json).toContain("01a15eb2-1861-7bbe-9b50-6a8f0bf0ef6e");
   });
 });

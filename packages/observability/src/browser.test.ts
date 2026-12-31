@@ -105,4 +105,17 @@ describe("createBrowserObservability", () => {
     expect(mocks.group).toHaveBeenCalledTimes(1);
     expect(mocks.group).toHaveBeenCalledWith("school", "sch_1", { name: "Acme" });
   });
+
+  it("sends nothing at `none`, without loading posthog-js", async () => {
+    const { createBrowserObservability } = await load();
+    const obs = createBrowserObservability({
+      serviceName: "demo-web",
+      environment: "development",
+      apiKey: "phc_none",
+      capture: "none",
+    });
+    expect(obs.enabled).toBe(false);
+    await obs.init();
+    expect(mocks.init).not.toHaveBeenCalled();
+  });
 });

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { type AuthenticationResult, createPlatformError } from "@codelitdev/platform";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { z } from "zod";
-import { createMcpServerKit, type McpServerKit } from "./create.js";
+import { createMcpServerKit, type McpServerKit, type McpToolCall } from "./create.js";
 
 type Ctx = { principalId: string; tenantId: string };
 
@@ -17,6 +17,7 @@ function kit(
     headers: Record<string, string | string[] | undefined>,
   ) => Promise<AuthenticationResult<string>> = oauth,
   captured: string[] = [],
+  calls: McpToolCall<Ctx>[] = [],
 ) {
   return createMcpServerKit<Ctx>({
     name: "reference",
@@ -29,6 +30,10 @@ function kit(
       return { ok: true, context: { principalId, tenantId: "tnt_a" } };
     },
     onError: ({ source }) => captured.push(source),
+    onToolCall: (call) => {
+      calls.push(call);
+      throw new Error("analytics must not change the response");
+    },
     tools: [
       {
         name: "notes.list",
@@ -489,5 +494,29 @@ describe("createMcpServerKit", () => {
       body: { jsonrpc: "2.0", id: 2, method: "tools/list" },
     });
     expect(after.status).toBe(503);
+  });
+
+  it("reports each tool call with its outcome and account", async () => {
+    const calls: McpToolCall<Ctx>[] = [];
+    const server = kit(oauth, [], calls);
+    const ok = await rawCall(server, "notes.create", { title: "private title" });
+    expect(ok.status).toBe(200);
+    expect(JSON.stringify(ok.body)).toContain("note_1");
+    await rawCall(server, "notes.delete", { noteId: "missing", confirm: true });
+    await rawCall(server, "notes.delete", { noteId: "n" });
+    await rawCall(server, "boom", {});
+    expect(calls.map(({ tool, ok, errorCode }) => [tool, ok, errorCode])).toEqual([
+      ["notes.create", true, undefined],
+      ["notes.delete", false, "not_found"],
+      ["notes.delete", false, "forbidden"],
+      ["boom", false, "internal_error"],
+    ]);
+    expect(calls[0]).toMatchObject({
+      server: "reference",
+      risk: "write",
+      context: { tenantId: "tnt_a" },
+    });
+    expect(calls[0]!.durationMs).toBeGreaterThanOrEqual(0);
+    expect(JSON.stringify(calls)).not.toContain("private title");
   });
 });

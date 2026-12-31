@@ -29,8 +29,19 @@ export function createReferenceMcp(deps: DispatchDeps): McpServerKit<Ctx> {
       endpoint: deps.auth.mcpResource,
       protectedResourceMetadataUrl: `${deps.auth.publicApiUrl}/.well-known/oauth-protected-resource/mcp`,
     },
-    onError: ({ error, source }) =>
-      deps.observability?.captureException({ error, source }),
+    onError: ({ error, source, context }) =>
+      deps.observability?.captureException({
+        error,
+        source,
+        subjectId: context?.principalId,
+        ...(context ? { groups: { tenant: context.publicTenantId } } : {}),
+      }),
+    onToolCall: ({ context, ...call }) =>
+      deps.observability?.captureToolCall({
+        ...call,
+        subjectId: context.principalId,
+        groups: { tenant: context.publicTenantId },
+      }),
     authenticate: (headers) => authenticateMcpRequest(headers, deps),
     async resolveContext({ principalId, credential, headers }) {
       const tenant = await resolveTenantContext({

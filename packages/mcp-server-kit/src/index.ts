@@ -5,6 +5,7 @@ export {
   type McpKitRequest,
   type McpKitResponse,
   type McpServerKit,
+  type McpToolCall,
   type McpToolDefinition,
   type McpToolRisk,
 } from "./create.js";

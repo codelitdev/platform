@@ -55,6 +55,17 @@ export type McpToolDefinition<Context> = {
   }) => Promise<unknown>;
 };
 
+export type McpToolCall<Context> = {
+  server: string;
+  tool: string;
+  risk: McpToolRisk;
+  context: Context;
+  ok: boolean;
+  /** The platform error code when `ok` is false. */
+  errorCode?: string;
+  durationMs: number;
+};
+
 export type CreateMcpServerKitOptions<Context> = {
   name: string;
   version: string;
@@ -80,7 +91,14 @@ export type CreateMcpServerKitOptions<Context> = {
    * `handleServerCard()` at `<endpoint>/server-card`, outside authentication.
    */
   serverCard?: McpServerCardOptions;
-  onError?: (input: { error: unknown; source: string }) => void;
+  /** `context` is set when a tool threw, so the error can name its account. */
+  onError?: (input: { error: unknown; source: string; context?: Context }) => void;
+  /**
+   * Called after each authenticated call to a registered tool, for usage
+   * analytics. It gets no arguments or results. Calls the SDK rejects before
+   * the tool runs, such as arguments that don't match the schema, are absent.
+   */
+  onToolCall?: (call: McpToolCall<Context>) => void;
 };
 
 export type McpKitRequest = {
@@ -189,11 +207,19 @@ export function createMcpServerKit<Context>(
     ? createDiscoveryDocumentHandler(serverCard, MCP_SERVER_CARD_MEDIA_TYPE)
     : undefined;
 
-  function reportError(error: unknown, source: string) {
+  function reportError(error: unknown, source: string, context?: Context) {
     try {
-      options.onError?.({ error, source });
+      options.onError?.({ error, source, context });
     } catch {
       // Error reporting must not alter the MCP response.
+    }
+  }
+
+  function reportToolCall(call: McpToolCall<Context>) {
+    try {
+      options.onToolCall?.(call);
+    } catch {
+      // Analytics must not alter the MCP response.
     }
   }
 
@@ -232,13 +258,28 @@ export function createMcpServerKit<Context>(
           if (!context) {
             return platformToolError(createPlatformError("unauthenticated"));
           }
+          const startedAt = performance.now();
+          const finish = (result: CallToolResult, errorCode?: string) => {
+            reportToolCall({
+              server: options.name,
+              tool: tool.name,
+              risk: tool.risk,
+              context,
+              ok: !errorCode,
+              ...(errorCode ? { errorCode } : {}),
+              durationMs: performance.now() - startedAt,
+            });
+            return result;
+          };
+          const fail = (error: PlatformError) =>
+            finish(platformToolError(error), toPublicHttpError(error).body.code);
           const signal = ctx.mcpReq.signal;
           if (signal.aborted) {
-            return platformToolError(createPlatformError("internal_error"));
+            return fail(createPlatformError("internal_error"));
           }
           const rawArgs = (args ?? {}) as Record<string, unknown>;
           if (tool.risk === "destructive" && rawArgs.confirm !== true) {
-            return platformToolError(
+            return fail(
               createPlatformError("forbidden", {
                 safeDetails: { confirmation: "required" },
               }),
@@ -246,16 +287,16 @@ export function createMcpServerKit<Context>(
           }
           const parsed = tool.inputSchema.safeParse(rawArgs);
           if (!parsed.success) {
-            return platformToolError(createPlatformError("validation_failed"));
+            return fail(createPlatformError("validation_failed"));
           }
           try {
             const result = await tool.handler({ context, args: parsed.data, signal });
             return isPlatformErrorResult(result)
-              ? platformToolError(result.error)
-              : toolResult(result);
+              ? fail(result.error)
+              : finish(toolResult(result));
           } catch (thrown) {
-            reportError(thrown, "mcp.tool");
-            return platformToolError(captureAndMapException(thrown));
+            reportError(thrown, "mcp.tool", context);
+            return fail(captureAndMapException(thrown));
           }
         },
       );
