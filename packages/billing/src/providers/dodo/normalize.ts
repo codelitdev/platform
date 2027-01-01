@@ -50,6 +50,21 @@ export function dodoTrialEnd(data: Record<string, unknown>): Date | null {
   return new Date(createdAt.getTime() + days * DAY_MS);
 }
 
+function dodoRecurringPrice(
+  data: Record<string, unknown>,
+): SubscriptionSnapshot["recurringPrice"] {
+  const amountMinor = data?.recurring_pre_tax_amount;
+  const currency = data?.currency;
+  if (typeof amountMinor !== "number" || typeof currency !== "string") return null;
+  return {
+    amountMinor,
+    currency: currency.toUpperCase(),
+    discounts: normalizeDodoDiscounts(data.discounts).map(
+      ({ type, amount, cyclesRemaining }) => ({ type, amount, cyclesRemaining }),
+    ),
+  };
+}
+
 export function normalizeDodoSubscription(
   data: Record<string, unknown>,
   eventType: string,
@@ -91,6 +106,7 @@ export function normalizeDodoSubscription(
       checkoutAttemptId: metadataValue(metadata, "checkoutAttemptId"),
       catalogKey: metadataValue(metadata, "catalogKey"),
     },
+    recurringPrice: dodoRecurringPrice(data),
   };
 }
 

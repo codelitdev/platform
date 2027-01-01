@@ -63,6 +63,29 @@ describe("dodo status mapping", () => {
     ).toBe("2026-07-01T00:00:00.000Z");
   });
 
+  it("reads the recurring price and its discounts", () => {
+    const data = {
+      status: "active",
+      customer: { customer_id: "cus_1" },
+      subscription_id: "sub_1",
+      product_id: "pdt_1",
+      currency: "USD",
+      recurring_pre_tax_amount: 29_000,
+      discounts: [
+        { code: "CLASSIC", type: "flat", amount: 14_600, cycles_remaining: null },
+      ],
+    };
+    const price = (row: Record<string, unknown>) =>
+      normalizeDodoSubscription(row, "subscription.active", clock.now(), null)
+        .recurringPrice;
+    expect(price(data)).toEqual({
+      amountMinor: 29_000,
+      currency: "USD",
+      discounts: [{ type: "flat", amount: 14_600, cyclesRemaining: null }],
+    });
+    expect(price({ ...data, recurring_pre_tax_amount: undefined })).toBeNull();
+  });
+
   it("promotes active+open trial to trialing", () => {
     const snapshot = normalizeDodoSubscription(
       {

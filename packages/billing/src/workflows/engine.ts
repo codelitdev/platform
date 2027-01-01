@@ -17,6 +17,7 @@ import {
 import type { BillableEntityRef, PayerRef } from "../core/ids.js";
 import type { PlanChangeAttempt } from "../core/plan-change-attempt.js";
 import type { ReconciliationJob } from "../core/reconciliation-job.js";
+import { recurringAmountMinor } from "../core/recurring-amount.js";
 import type {
   CanonicalSubscription,
   SubscriptionSnapshot,
@@ -82,6 +83,12 @@ export type CommercialBillingState = {
   currentPeriodEndsAt: Date | null;
   paidThroughAt: Date | null;
   cancelAtPeriodEnd: boolean;
+  /**
+   * What the paid subscription renews at, after its discounts and before tax,
+   * in the currency of its offer. `null` without one, or when the provider
+   * hasn't reported it; fall back to the offer's price then.
+   */
+  recurringAmountMinor: number | null;
   pendingCheckout: boolean;
   pendingPlanChange: boolean;
   projectionVersion: number;
@@ -2148,6 +2155,8 @@ export function createBilling(options: CreateBillingOptions) {
       providerVersion: snapshot.providerVersion,
       lastObservedAt: now,
       lastReconciledAt: reconcile ? now : (existing?.lastReconciledAt ?? null),
+      // Not material: a new price alone changes no entitlement.
+      recurringAmountMinor: recurringAmountMinor(snapshot.recurringPrice, price),
     };
     const write = await applySubscriptionProjection(store, next, now, {
       reconcile,
@@ -2885,6 +2894,7 @@ export function createBilling(options: CreateBillingOptions) {
       currentPeriodEndsAt: sub?.currentPeriodEndsAt ?? null,
       paidThroughAt: sub?.paidThroughAt ?? null,
       cancelAtPeriodEnd: sub?.cancelAtPeriodEnd ?? false,
+      recurringAmountMinor: sub?.recurringAmountMinor ?? null,
       pendingCheckout: Boolean(await store.findLiveCheckout(entityId)),
       pendingPlanChange: Boolean(await store.findLivePlanChange(entityId)),
       projectionVersion: state.projectionVersion,

@@ -1,5 +1,20 @@
 import type { BillingInterval, CanonicalSubscriptionStatus } from "./ids.js";
 
+/** What the provider says a subscription costs each period. */
+export type SubscriptionRecurringPrice = {
+  /** Before tax, in minor currency units. */
+  amountMinor: number;
+  currency: string;
+  /** Discounts on the subscription, in the order they apply. */
+  discounts: Array<{
+    type: "percentage" | "flat";
+    /** Basis points for `percentage` (1000 = 10%), minor currency units for `flat`. */
+    amount: number;
+    /** Billing cycles left, or `null` when it does not run out. */
+    cyclesRemaining: number | null;
+  }>;
+};
+
 export type SubscriptionSnapshot = {
   provider: string;
   providerCustomerId: string;
@@ -19,6 +34,8 @@ export type SubscriptionSnapshot = {
     catalogKey?: string;
     [key: string]: string | undefined;
   };
+  /** Left out by providers that don't report it. */
+  recurringPrice?: SubscriptionRecurringPrice | null;
 };
 
 export type VerifiedWebhookEnvelope = {
@@ -61,6 +78,11 @@ export type CanonicalSubscription = {
   providerVersion: string | null;
   lastObservedAt: Date | null;
   lastReconciledAt: Date | null;
+  /**
+   * What the subscription renews at, after its discounts and before tax, in
+   * the price entry's currency. `null` when the provider doesn't report it.
+   */
+  recurringAmountMinor?: number | null;
 };
 
 export const PAID_STATUSES = new Set<CanonicalSubscriptionStatus>([

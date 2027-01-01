@@ -13,6 +13,7 @@ export const MIGRATION_FILES = [
   "0001_billing.sql",
   "0002_billing_checkout_trial_days.sql",
   "0003_billing_plan_change_discount_codes.sql",
+  "0004_billing_subscription_recurring_amount.sql",
 ] as const;
 
 export async function applyMigrations(

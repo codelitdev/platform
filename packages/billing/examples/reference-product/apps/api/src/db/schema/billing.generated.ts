@@ -249,6 +249,7 @@ export const billingSubscriptions = pgTable(
         providerVersion: text("provider_version"),
         lastObservedAt: timestamp("last_observed_at", { withTimezone: true }),
         lastReconciledAt: timestamp("last_reconciled_at", { withTimezone: true }),
+        recurringAmountMinor: integer("recurring_amount_minor"),
         ...timestamps,
     },
     (table) => ({

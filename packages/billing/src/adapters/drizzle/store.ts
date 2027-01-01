@@ -221,6 +221,8 @@ export function createDrizzleBillingStore(
       providerVersion: (row.providerVersion as string | null) ?? null,
       lastObservedAt: (row.lastObservedAt as Date | null) ?? null,
       lastReconciledAt: (row.lastReconciledAt as Date | null) ?? null,
+      recurringAmountMinor:
+        row.recurringAmountMinor == null ? null : Number(row.recurringAmountMinor),
     };
   }
 
@@ -779,6 +781,7 @@ export function createDrizzleBillingStore(
         providerVersion: subscription.providerVersion,
         lastObservedAt: subscription.lastObservedAt,
         lastReconciledAt: subscription.lastReconciledAt,
+        recurringAmountMinor: subscription.recurringAmountMinor ?? null,
         updatedAt: options.clock.now(),
       };
       if (existing) {

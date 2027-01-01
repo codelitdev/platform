@@ -66,6 +66,7 @@ describe("drizzle adapter", () => {
       "0006_acoustic_iron_lad.sql",
       "0007_majestic_ronan.sql",
       "0008_fuzzy_puck.sql",
+      "0009_eager_sabra.sql",
     ]) {
       const sql = readFileSync(path.join(migrationDir, migration), "utf8");
       for (const statement of sql.split("--> statement-breakpoint")) {
@@ -191,6 +192,31 @@ describe("drizzle adapter", () => {
     const [reconciled] = await db.select().from(billingSchema.billingSubscriptions);
     expect(reconciled?.lastReconciledAt).toBeInstanceOf(Date);
 
+    // A discount found later updates the price without a material projection.
+    const list = (await billing.publicCatalog())!.offers.find(
+      (offer) => offer.plan === "pro" && offer.interval === "month",
+    )!.amountMinor;
+    expect((await billing.commercialState(workspaceId)).recurringAmountMinor).toBe(
+      list,
+    );
+    fake.seedDiscount("CLASSIC", { type: "flat", amount: 1_000 });
+    fake.setSubscriptionDiscounts(paid.providerSubscriptionId, ["CLASSIC"]);
+    await billing.ingestWebhook({
+      provider: "fake",
+      raw: fake.signWebhook(
+        JSON.stringify({
+          type: "subscription.updated",
+          data: { subscription_id: paid.providerSubscriptionId },
+        }),
+      ),
+    });
+    await billing.runWebhookInboxBatch({ workerId: "wh-pg" });
+    expect(await billing.commercialState(workspaceId)).toMatchObject({
+      recurringAmountMinor: list - 1_000,
+      projectionVersion: 1,
+    });
+    fake.setSubscriptionDiscounts(paid.providerSubscriptionId, []);
+
     // A plan change keeps its discount codes, and one waiting on its payment
     // is found as stuck work and fails with that payment.
     fake.seedDiscount("COMP100", { amount: 5000 });
@@ -243,6 +269,7 @@ describe("drizzle adapter", () => {
       "0006_acoustic_iron_lad.sql",
       "0007_majestic_ronan.sql",
       "0008_fuzzy_puck.sql",
+      "0009_eager_sabra.sql",
     ]) {
       const sql = readFileSync(path.join(migrationDir, migration), "utf8");
       for (const statement of sql.split("--> statement-breakpoint")) {

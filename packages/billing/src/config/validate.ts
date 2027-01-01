@@ -98,6 +98,7 @@ const RESERVED_CANONICAL_FIELDS = new Set([
   "providerVersion",
   "lastObservedAt",
   "lastReconciledAt",
+  "recurringAmountMinor",
   "changeId",
   "subscriptionId",
   "actorId",
