@@ -1,5 +1,12 @@
 # @codelitdev/platform
 
+## 0.25.0
+
+### Patch Changes
+
+- Updated dependencies [2e4b743]
+  - @codelitdev/billing@0.25.0
+
 ## 0.24.0
 
 ### Patch Changes
