@@ -398,6 +398,7 @@ const catalog = await billing.publicCatalog();
 
 const commercial = await billing.commercialState(organizationId);
 // activePaidPlan, subscriptionStatus, periods, pendingCheckout / pendingPlanChange, projectionVersion
+// recurringAmountMinor: what it renews at after discounts (null: show the offer's price)
 
 // Inside your own transaction, for example when reserving quota:
 await db.transaction(async (tx) => {

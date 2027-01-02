@@ -579,7 +579,23 @@ export class FakeBillingProvider implements BillingProviderAdapter {
     if (!subscription) {
       throw new BillingProviderError("invalid", "subscription_not_found");
     }
-    return { ...subscription, observedAt: this.clock.now() };
+    const product = this.products.get(subscription.providerProductId);
+    return {
+      ...subscription,
+      observedAt: this.clock.now(),
+      recurringPrice: product
+        ? {
+            amountMinor: product.amountMinor,
+            currency: product.currency,
+            discounts: this.subscriptionDiscountCodes(id)
+              .filter((code) => this.discounts.has(code))
+              .map((code) => {
+                const { type, amount, cyclesRemaining } = this.describeDiscount(code);
+                return { type, amount, cyclesRemaining };
+              }),
+          }
+        : null,
+    };
   }
 
   async retrieveCheckoutSession(

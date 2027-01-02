@@ -152,6 +152,7 @@ CREATE TABLE billing_subscriptions (
   provider_version text,
   last_observed_at timestamptz,
   last_reconciled_at timestamptz,
+  recurring_amount_minor integer,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
