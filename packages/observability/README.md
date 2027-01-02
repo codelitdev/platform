@@ -40,6 +40,45 @@ allowlisted properties on a group, such as its plan, under PostHog's
 `subjectId` as given: pass the same user id the browser identifies with, or
 server and browser events land on different people.
 
+## Context, errors and limits
+
+Wrap each request or job in `runWithContext`, and everything captured inside
+it, `expressErrorHandler` included, names the user and account:
+
+```ts
+// After authentication. Never take the user from a request header.
+app.use((req, _res, next) =>
+  observability.runWithContext(
+    { subjectId: req.user.id, groups: { team: req.team.id }, properties: { team_id: req.team.id } },
+    next,
+  ),
+);
+```
+
+An exception carries up to three of its causes, and `error_code` from the
+error or a cause (such as Postgres `42P01`). The bound values Drizzle adds to
+a failed query's message are removed.
+
+The same error (source, type and place) is sent at most once a minute per
+account and 50 times a day per process (`errorsPerDay`). The next one sent
+says how many were held back in `skipped_count`; a restart loses that count.
+
+`capture` sets how much an environment sends: `all`, `errors` or `none`. Pass
+`captureLevelFor(environment)`, here and to the browser client, to send
+everything from production, errors and logs from QA, and nothing from
+development and tests.
+
+Shipped logs have emails and secrets masked and `subject` dropped. Stdout is
+not changed by this, so names and other personal data still don't belong in
+either.
+
+`captureToolCall` records an MCP tool call for PostHog's MCP analytics: the
+tool, outcome and duration, never its arguments or result. Call it from the
+MCP kit's `onToolCall`. At most 2,000 are sent a day per process
+(`toolCallsPerDay`).
+
+## Browser
+
 Next.js (and other browser) apps use `createBrowserObservability` from
 `@codelitdev/observability/browser`. Pass `apiKey` from request-time env
 (`POSTHOG_API_KEY`), not `NEXT_PUBLIC_*`, so OSS images can enable telemetry

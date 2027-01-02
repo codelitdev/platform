@@ -22,8 +22,19 @@ export function createReferenceMcp(deps: DispatchDeps): McpServerKit<Ctx> {
   return createMcpServerKit<Ctx>({
     name: "__PRODUCT_SLUG__",
     version: "0.0.0",
-    onError: ({ error, source }) =>
-      deps.observability?.captureException({ error, source }),
+    onError: ({ error, source, context }) =>
+      deps.observability?.captureException({
+        error,
+        source,
+        subjectId: context?.principalId,
+        ...(context ? { groups: { tenant: context.publicTenantId } } : {}),
+      }),
+    onToolCall: ({ context, ...call }) =>
+      deps.observability?.captureToolCall({
+        ...call,
+        subjectId: context.principalId,
+        groups: { tenant: context.publicTenantId },
+      }),
     authenticate: (headers) => authenticateMcpRequest(headers, deps),
     async resolveContext({ principalId, credential, headers }) {
       const tenant = await resolveTenantContext({

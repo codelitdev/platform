@@ -1,7 +1,16 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import pino, { type Logger } from "pino";
-import { type Clock, createDedupe, createSourceCap } from "./limits.js";
-import { opaqueSubjectId, pickAllowlisted, redactText } from "./redaction.js";
+import type { CaptureLevel } from "./capture-level.js";
+import { type Clock, createDailyCap, createDedupe, createSourceCap } from "./limits.js";
+import {
+  opaqueSubjectId,
+  pickAllowlisted,
+  redactErrorMessage,
+  redactStack,
+  redactText,
+} from "./redaction.js";
 import { createBatchSender } from "./transport.js";
 
 export type ObservabilityClock = Clock;
@@ -27,7 +36,7 @@ type OtlpValue =
   | { boolValue: boolean };
 
 function otlpValue(value: unknown): OtlpValue | null {
-  if (typeof value === "string") return { stringValue: value };
+  if (typeof value === "string") return { stringValue: logText(value) };
   if (typeof value === "boolean") return { boolValue: value };
   if (typeof value === "number" && Number.isFinite(value)) {
     return Number.isInteger(value)
@@ -35,7 +44,7 @@ function otlpValue(value: unknown): OtlpValue | null {
       : { doubleValue: value };
   }
   if (value && typeof value === "object") {
-    return { stringValue: JSON.stringify(value) };
+    return { stringValue: logText(JSON.stringify(value)) };
   }
   return null;
 }
@@ -61,9 +70,15 @@ const LOG_RECORD_FIELDS = new Set([
   "name",
 ]);
 
+/** Longest log body or attribute sent. */
+const LOG_TEXT_LIMIT = 10_000;
+const logText = (text: string) =>
+  redactText(text, LOG_TEXT_LIMIT, { keepLongTokens: true });
+
 /**
  * One pino JSON line as an OTLP log record. The message is the body and the
- * other fields become attributes, so log tools can filter on them.
+ * other fields become attributes, so log tools can filter on them. Logs leave
+ * the server here, so emails and secrets are masked and email subjects dropped.
  */
 export function otlpLogRecord(line: string) {
   let entry: Record<string, unknown> | null = null;
@@ -75,10 +90,10 @@ export function otlpLogRecord(line: string) {
   } catch {
     // Not JSON: send the line as it is.
   }
-  if (!entry) return { ...otlpSeverity(30), body: { stringValue: line } };
+  if (!entry) return { ...otlpSeverity(30), body: { stringValue: logText(line) } };
   const attributes: Array<{ key: string; value: OtlpValue }> = [];
   for (const [key, value] of Object.entries(entry)) {
-    if (LOG_RECORD_FIELDS.has(key)) continue;
+    if (LOG_RECORD_FIELDS.has(key) || key === "subject") continue;
     const otlp = otlpValue(value);
     if (otlp) attributes.push({ key, value: otlp });
   }
@@ -86,7 +101,7 @@ export function otlpLogRecord(line: string) {
   return {
     timeUnixNano: `${Math.round(time)}000000`,
     ...otlpSeverity(entry.level),
-    body: { stringValue: typeof entry.msg === "string" ? entry.msg : line },
+    body: { stringValue: logText(typeof entry.msg === "string" ? entry.msg : line) },
     attributes,
   };
 }
@@ -169,6 +184,20 @@ export function stackFrames(stack: string) {
   return frames.reverse().slice(-STACK_FRAME_LIMIT);
 }
 
+const MAX_CAUSES = 3;
+
+/** The error followed by what caused it, outermost first. */
+function errorChain(error: Error): Error[] {
+  const chain: Error[] = [];
+  let current: unknown = error;
+  while (current instanceof Error && chain.length <= MAX_CAUSES) {
+    if (chain.includes(current)) break;
+    chain.push(current);
+    current = current.cause;
+  }
+  return chain;
+}
+
 function createHttpCaptureClient(input: {
   apiKey: string;
   host?: string;
@@ -198,15 +227,13 @@ function createHttpCaptureClient(input: {
           ...properties,
           $exception_message: error.message,
           $exception_type: error.name,
-          $exception_list: [
-            {
-              type: error.name,
-              value: error.message,
-              mechanism: { handled: true, synthetic: false },
-              stacktrace: { type: "raw", frames: stackFrames(error.stack ?? "") },
-            },
-          ],
-          $exception_stack_trace_raw: redactText(error.stack ?? "", 2_000),
+          $exception_list: errorChain(error).map((entry) => ({
+            type: entry.name,
+            value: entry.message,
+            mechanism: { handled: true, synthetic: false },
+            stacktrace: { type: "raw", frames: stackFrames(entry.stack ?? "") },
+          })),
+          $exception_stack_trace_raw: (error.stack ?? "").slice(0, 2_000),
         },
       });
     },
@@ -245,10 +272,41 @@ export type CreateObservabilityOptions = {
     };
   };
   contextPolicy: ContextPolicy;
+  /** How much to send. Pass `captureLevelFor(environment)` for the CodeLit
+   * rule. Defaults to `all`. */
+  capture?: CaptureLevel;
+  /** Most times a day one error (same source, type and place) is sent, per
+   * process. Later ones are counted in the next one's `skipped_count`.
+   * Defaults to 50. */
+  errorsPerDay?: number;
+  /** Most tool calls sent a day, per process. Defaults to 2,000. */
+  toolCallsPerDay?: number;
   clock?: Clock;
   perSourceCap?: number;
   dedupeTtlMs?: number;
   dedupeMaxKeys?: number;
+};
+
+/** Who a piece of work is for. Take it from the authenticated session, never
+ * from request headers. */
+export type TelemetryContext = {
+  subjectId?: unknown;
+  groups?: Record<string, unknown>;
+  /** Added to every event and exception, through the allowlist. */
+  properties?: Record<string, unknown>;
+};
+
+export type CaptureToolCallInput = {
+  /** The MCP server's name. */
+  server: string;
+  tool: string;
+  ok: boolean;
+  /** A stable code such as `validation_failed`, never a message. */
+  errorCode?: string;
+  durationMs: number;
+  subjectId?: unknown;
+  groups?: Record<string, unknown>;
+  properties?: Record<string, unknown>;
 };
 
 export type CaptureEventInput = {
@@ -282,6 +340,12 @@ export type IdentifyGroupInput = {
 
 export type Observability = {
   logger: Logger;
+  /** Runs `fn` so that everything captured inside it, async work included,
+   * carries this context. Nested contexts merge, and values passed to a
+   * capture call win. In Express: `runWithContext({ subjectId }, next)`. */
+  runWithContext<T>(context: TelemetryContext, fn: () => T): T;
+  /** Records one MCP tool call. Arguments and results are never sent. */
+  captureToolCall(input: CaptureToolCallInput): void;
   captureEvent(input: CaptureEventInput): void;
   /** Sets properties on a PostHog group, such as a school's plan. */
   identifyGroup(input: IdentifyGroupInput): void;
@@ -289,6 +353,7 @@ export type Observability = {
     error: unknown;
     source: string;
     subjectId?: unknown;
+    groups?: Record<string, unknown>;
     context?: Record<string, unknown>;
     severity?: "error" | "warning" | "critical";
   }): void;
@@ -321,31 +386,43 @@ function groupKeys(groups: Record<string, unknown> | undefined) {
 
 const systemClock: Clock = { now: () => new Date() };
 
-function errorParts(error: unknown) {
-  if (error instanceof Error) {
-    const message = redactText(error.message, 500);
-    const stack = redactText(error.stack ?? "", 2_000);
-    const normalized = new Error(message);
-    normalized.name = error.name || "Error";
-    normalized.stack = stack;
-    const stackTop = redactText((error.stack ?? "").split("\n")[1]?.trim() ?? "", 300);
-    return {
-      name: error.name || "Error",
-      message,
-      stackTop,
-      normalized,
-    };
+/** A masked copy of an error and up to three of its causes. */
+function redactError(error: Error, depth = 0): Error {
+  const copy = new Error(redactErrorMessage(error.message));
+  copy.name = error.name || "Error";
+  copy.stack = redactStack(error.stack ?? "");
+  if (error.cause instanceof Error && depth < MAX_CAUSES) {
+    copy.cause = redactError(error.cause, depth + 1);
   }
-  const message = redactText(
-    typeof error === "string" ? error : "Unknown error thrown",
-    500,
-  );
-  const normalized = new Error(message);
-  normalized.stack = redactText(normalized.stack ?? "", 2_000);
+  return copy;
+}
+
+/** The first short code on the error or its causes, such as Postgres `42P01`
+ * or `ECONNREFUSED`. */
+function errorCodeOf(error: Error): string | undefined {
+  for (const entry of errorChain(error)) {
+    const code = (entry as { code?: unknown }).code;
+    if (typeof code === "string" && /^\w{1,64}$/.test(code)) return code;
+  }
+  return undefined;
+}
+
+function errorParts(error: unknown) {
+  const original =
+    error instanceof Error
+      ? error
+      : new Error(typeof error === "string" ? error : "Unknown error thrown");
+  const normalized = redactError(original);
+  // The message can span lines, so look for the first frame.
+  const stackTop =
+    error instanceof Error
+      ? (normalized.stack ?? "").split("\n").find((line) => /^\s*at /.test(line))
+      : undefined;
   return {
-    name: "Error",
-    message,
-    stackTop: "",
+    name: normalized.name,
+    message: normalized.message,
+    stackTop: (stackTop ?? "").trim().slice(0, 300),
+    code: errorCodeOf(original),
     normalized,
   };
 }
@@ -358,13 +435,15 @@ export function createObservability(
   options: CreateObservabilityOptions,
 ): Observability {
   const clock = options.clock ?? systemClock;
-  const otlp = options.logs?.otlp
-    ? createOtlpLogStream({
-        ...options.logs.otlp,
-        serviceName: options.serviceName,
-        environment: options.environment,
-      })
-    : null;
+  const level = options.capture ?? "all";
+  const otlp =
+    options.logs?.otlp && level !== "none"
+      ? createOtlpLogStream({
+          ...options.logs.otlp,
+          serviceName: options.serviceName,
+          environment: options.environment,
+        })
+      : null;
   const logger = pino(
     {
       name: options.serviceName,
@@ -394,10 +473,14 @@ export function createObservability(
       ? pino.multistream([{ stream: process.stdout }, { stream: otlp.stream }])
       : undefined,
   );
-  const client = options.posthog
-    ? (options.posthog.client ?? createHttpCaptureClient(options.posthog))
-    : null;
+  const client =
+    options.posthog && level !== "none"
+      ? (options.posthog.client ?? createHttpCaptureClient(options.posthog))
+      : null;
+  /** The client for product events, which only `all` sends. */
+  const eventClient = level === "all" ? client : null;
   const enabled = Boolean(client || otlp);
+  const storage = new AsyncLocalStorage<TelemetryContext>();
   const dedupe = createDedupe({
     ttlMs: options.dedupeTtlMs ?? 60_000,
     maxKeys: options.dedupeMaxKeys ?? 10_000,
@@ -405,6 +488,16 @@ export function createObservability(
   });
   const cap = createSourceCap({
     perSource: options.perSourceCap ?? 100,
+    clock,
+  });
+  const errorCap = createDailyCap({
+    perDay: options.errorsPerDay ?? 50,
+    maxKeys: options.dedupeMaxKeys ?? 10_000,
+    clock,
+  });
+  const toolCallCap = createDailyCap({
+    perDay: options.toolCallsPerDay ?? 2_000,
+    maxKeys: 1,
     clock,
   });
   const seenExpress = new WeakSet<object>();
@@ -415,14 +508,41 @@ export function createObservability(
       options.contextPolicy.identifierKeys,
     );
 
+  /** What a capture call passed, on top of the surrounding context. */
+  function withContext(
+    input: TelemetryContext,
+  ): Required<Pick<TelemetryContext, "properties">> & TelemetryContext {
+    const context = storage.getStore();
+    return {
+      subjectId: input.subjectId ?? context?.subjectId,
+      groups: { ...context?.groups, ...input.groups },
+      properties: { ...context?.properties, ...input.properties },
+    };
+  }
+
   const captureException: Observability["captureException"] = (input) => {
     if (!client) return;
     try {
       const parts = errorParts(input.error);
-      const subject = opaqueSubjectId(input.subjectId);
+      const context = withContext({
+        subjectId: input.subjectId,
+        groups: input.groups,
+        properties: input.context,
+      });
+      const subject = opaqueSubjectId(context.subjectId);
+      const groups = groupKeys(context.groups);
       const fingerprint = `${input.source}|${parts.name}|${parts.stackTop}`;
-      if (dedupe.shouldSkip(fingerprint)) return;
-      if (cap.isLimited(input.source)) return;
+      // Once a minute per account, so one account's errors don't hide another's.
+      const account = `${subject}|${groups ? JSON.stringify(groups) : ""}`;
+      if (
+        dedupe.shouldSkip(`${fingerprint}|${account}`) ||
+        cap.isLimited(input.source)
+      ) {
+        errorCap.skip(fingerprint);
+        return;
+      }
+      const { send, skipped } = errorCap.take(fingerprint);
+      if (!send) return;
       client.captureException(parts.normalized, subject, {
         service: options.serviceName,
         environment: options.environment,
@@ -432,11 +552,10 @@ export function createObservability(
         error_name: parts.name,
         error_message: parts.message,
         error_stack_top: parts.stackTop,
-        ...pickAllowlisted(
-          input.context ?? {},
-          options.contextPolicy.propertyAllowlist,
-          options.contextPolicy.identifierKeys,
-        ),
+        ...(parts.code ? { error_code: parts.code } : {}),
+        ...(skipped ? { skipped_count: skipped } : {}),
+        ...allowlisted(context.properties),
+        ...(groups ? { $groups: groups } : {}),
       });
     } catch {
       // Telemetry must never fail the caller.
@@ -446,18 +565,54 @@ export function createObservability(
   return {
     logger,
     enabled,
-    captureEvent(input) {
-      if (!client) return;
+    runWithContext(context, fn) {
+      return storage.run(withContext(context), fn);
+    },
+    captureToolCall(input) {
+      if (!eventClient) return;
       try {
-        const subject = opaqueSubjectId(input.subjectId);
+        if (!toolCallCap.take("tool_call").send) return;
+        const context = withContext(input);
+        const subject = opaqueSubjectId(context.subjectId);
+        const groups = groupKeys(context.groups);
+        eventClient.capture({
+          event: "$mcp_tool_call",
+          distinctId: subject,
+          properties: {
+            ...allowlisted(context.properties),
+            service: options.serviceName,
+            environment: options.environment,
+            subject_id: subject,
+            $mcp_source: "posthog_mcp_analytics",
+            $mcp_server_name: input.server,
+            $mcp_tool_name: input.tool,
+            $mcp_is_error: !input.ok,
+            $mcp_duration_ms: Math.max(0, Math.round(input.durationMs)),
+            ...(input.errorCode
+              ? { $mcp_error_type: redactText(input.errorCode, 100) }
+              : {}),
+            // Our MCP servers keep no sessions; PostHog asks for a fresh id then.
+            $session_id: `ses_${randomUUID().replaceAll("-", "")}`,
+            ...(groups ? { $groups: groups } : {}),
+          },
+        });
+      } catch {
+        // Telemetry must never fail the caller.
+      }
+    },
+    captureEvent(input) {
+      if (!eventClient) return;
+      try {
+        const context = withContext(input);
+        const subject = opaqueSubjectId(context.subjectId);
         const fingerprint = `${input.source}|event|${input.event}|${subject}`;
         if (input.dedupe !== false && dedupe.shouldSkip(fingerprint)) return;
         if (cap.isLimited(input.source)) return;
-        const groups = groupKeys(input.groups);
+        const groups = groupKeys(context.groups);
         const personProperties = input.personProperties
           ? allowlisted(input.personProperties)
           : {};
-        client.capture({
+        eventClient.capture({
           event: input.event,
           distinctId: subject,
           properties: {
@@ -465,7 +620,7 @@ export function createObservability(
             environment: options.environment,
             source: input.source,
             subject_id: subject,
-            ...allowlisted(input.properties ?? {}),
+            ...allowlisted(context.properties),
             ...(groups ? { $groups: groups } : {}),
             ...(input.processPerson === false
               ? { $process_person_profile: false }
@@ -479,12 +634,12 @@ export function createObservability(
       }
     },
     identifyGroup(input) {
-      if (!client) return;
+      if (!eventClient) return;
       try {
         const groupType = input.groupType.trim();
         const groupKey = groupKeyOf(input.groupKey);
         if (!groupType || !groupKey || cap.isLimited(input.source)) return;
-        client.capture({
+        eventClient.capture({
           event: "$groupidentify",
           // PostHog's SDKs use `$type_key`, which keeps it apart from real
           // distinct ids. PostHog drops a personless `$groupidentify`, so it

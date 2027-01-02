@@ -1,3 +1,7 @@
+import type { CaptureLevel } from "./capture-level.js";
+
+export { type CaptureLevel, captureLevelFor } from "./capture-level.js";
+
 type PosthogJs = {
   init(
     apiKey: string,
@@ -5,6 +9,11 @@ type PosthogJs = {
       api_host?: string;
       defaults?: string;
       capture_exceptions?: boolean;
+      autocapture?: boolean;
+      capture_pageview?: boolean;
+      capture_pageleave?: boolean;
+      capture_performance?: boolean;
+      disable_session_recording?: boolean;
       loaded?: (instance: {
         register: (properties: Record<string, string>) => void;
       }) => void;
@@ -29,6 +38,10 @@ export type CreateBrowserObservabilityOptions = {
   /** Sends uncaught errors and unhandled rejections as `$exception`.
    * Defaults to `true`. */
   captureExceptions?: boolean;
+  /** How much to send. `errors` turns off page views, autocapture and session
+   * replay. Pass `captureLevelFor(environment)` for the CodeLit rule. Defaults
+   * to `all`. */
+  capture?: CaptureLevel;
 };
 
 export type BrowserObservability = {
@@ -60,7 +73,8 @@ let activeKey: string | null = null;
 export function createBrowserObservability(
   options: CreateBrowserObservabilityOptions,
 ): BrowserObservability {
-  const apiKey = options.apiKey?.trim() || null;
+  const level = options.capture ?? "all";
+  const apiKey = level === "none" ? null : options.apiKey?.trim() || null;
   const enabled = Boolean(apiKey);
 
   return {
@@ -83,6 +97,15 @@ export function createBrowserObservability(
               api_host: options.host?.trim() || DEFAULT_HOST,
               defaults: "2026-05-30",
               capture_exceptions: options.captureExceptions ?? true,
+              ...(level === "errors"
+                ? {
+                    autocapture: false,
+                    capture_pageview: false,
+                    capture_pageleave: false,
+                    capture_performance: false,
+                    disable_session_recording: true,
+                  }
+                : {}),
               loaded(instance) {
                 instance.register({
                   service: options.serviceName,

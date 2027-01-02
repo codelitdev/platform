@@ -20,6 +20,26 @@ export function redactText(
   return `${masked.slice(0, limit)}...`;
 }
 
+/** Drizzle appends the bound values of a failed query to its message, which
+ * is whatever the user typed. */
+const QUERY_PARAMS = /\nparams: [\s\S]*?(?=\n\s+at |$)/g;
+const STACK_LINE = /^\s*at /;
+
+export function redactErrorMessage(message: string): string {
+  return redactText(message.replace(QUERY_PARAMS, ""), 500);
+}
+
+/** Masks a stack. File and function names are code, so its frames keep long
+ * names that the token mask would hide. */
+export function redactStack(stack: string): string {
+  const masked = stack
+    .replace(QUERY_PARAMS, "")
+    .split("\n")
+    .map((line) => redactText(line, 500, { keepLongTokens: STACK_LINE.test(line) }))
+    .join("\n");
+  return masked.length <= 8_000 ? masked : masked.slice(0, 8_000);
+}
+
 export function isSensitiveKey(key: string): boolean {
   return SECRET_KEYS.test(key);
 }

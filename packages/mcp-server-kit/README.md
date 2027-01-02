@@ -13,6 +13,19 @@ authorization, and service calls.
 Every request is authenticated and resolved to a product context before a
 fresh, request-local server handles it; there are no MCP sessions.
 
+## Usage analytics
+
+`onToolCall` runs after each authenticated tool call with the tool, the
+product context, the outcome (`ok`, `errorCode`) and `durationMs`. It never
+gets arguments or results. Arguments the SDK rejects against the schema never
+reach the tool, so those calls are not reported. `onError` also gets the
+`context` when a tool threw.
+
+```ts
+onToolCall: ({ context, ...call }) =>
+  observability.captureToolCall({ ...call, subjectId: context.principalId }),
+```
+
 ## Discovery: Server Card and AI Catalog
 
 Pass `serverCard` to publish an [MCP Server Card](https://modelcontextprotocol.io/seps/2127-mcp-server-cards)

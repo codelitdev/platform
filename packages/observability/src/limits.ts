@@ -21,6 +21,48 @@ export function createDedupe(options: {
   };
 }
 
+/**
+ * Counts how often each key is let through per UTC day. `take` says whether
+ * this one may be sent, and how many were held back since the last one sent.
+ */
+export function createDailyCap(options: {
+  perDay: number;
+  maxKeys: number;
+  clock: Clock;
+}) {
+  const keys = new Map<string, { day: number; sent: number; skipped: number }>();
+  const entry = (key: string) => {
+    const day = Math.floor(options.clock.now().getTime() / 86_400_000);
+    let current = keys.get(key);
+    if (!current) {
+      if (keys.size >= options.maxKeys) keys.clear();
+      current = { day, sent: 0, skipped: 0 };
+      keys.set(key, current);
+    } else if (current.day !== day) {
+      current.day = day;
+      current.sent = 0;
+    }
+    return current;
+  };
+  return {
+    /** Counts one that something else held back, such as the dedupe. */
+    skip(key: string) {
+      entry(key).skipped += 1;
+    },
+    take(key: string): { send: boolean; skipped: number } {
+      const current = entry(key);
+      if (current.sent >= options.perDay) {
+        current.skipped += 1;
+        return { send: false, skipped: 0 };
+      }
+      const { skipped } = current;
+      current.sent += 1;
+      current.skipped = 0;
+      return { send: true, skipped };
+    },
+  };
+}
+
 export function createSourceCap(options: { perSource: number; clock: Clock }) {
   const windows = new Map<string, { minute: number; count: number }>();
   return {
